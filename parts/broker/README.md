@@ -23,6 +23,11 @@ The credential broker: it holds the person's secrets and acts on them under gran
 - `src/credential-store.js`: the seam, plus a fixture store.
 - `src/agent-access-store.js` (new in 0.3, not from the demo): the person's Bitwarden or Vaultwarden through Bitwarden Agent Access (`aac`). It is fetch-only and `device_local`: the person approves each request on their computer. The exit-code mapping follows `aac` v0.11.0 as observed in a live test. The store refuses to run if `aac`'s state is readable by anyone but the broker.
 
+**Rule:** a grant carries at most one binding op (`book`, `edit_order` or `pay`). The browser worker checks a click against one op only, so a grant that mixes them isn't fully checked.
+
+**Known limits:**
+- If the action log can't be written (a full disk, say) after a binding act went through, the core is told the call failed, though the act happened. Planned: answer with an unknown outcome instead, which the core already reports as "couldn't confirm".
+
 ```
-npm test   # 59 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
+npm test   # 70 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
 ```

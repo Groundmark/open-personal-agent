@@ -389,7 +389,7 @@ export class Broker {
           // Refused before anything was submitted: the grant goes back. Anything else may have submitted: spent.
           // (Not navigation_failed or blocked_by_site: a submit can lose its answer or be redirected after it commits.)
           const before = ['constraint_mismatch', 'target_not_found', 'session_not_found', 'read_only_session', 'origin_mismatch'].includes(e?.code);
-          if (held) { if (before) this.grants.release(held.g, held.token); else await this.#use(held.g, { op: 'book', browser: 'act', target: a.target, status: 'unknown', reason: clip(e?.message, 200) }); }
+          if (held) { if (before) this.grants.release(held.g, held.token); else await this.#use(held.g, { op: held.g.ops.find((o) => BINDING_OPS.has(o)), browser: 'act', target: a.target, status: 'unknown', reason: clip(e?.message, 200) }); }
           if (e?.code === 'constraint_mismatch') throw this.#refuse(req.errand_id, a.book_grant_id || a.grant_id, new BrokerError('constraint_mismatch', e.message));
           throw e;
         }

@@ -496,6 +496,24 @@ test('browser binding click: the book or pay grant must be for the session\'s si
   assert.equal(acts, 2);
 });
 
+test('browser binding click: a lost answer is logged as the op its grant was for, not always as a booking', async () => {
+  const worker = { mode: 'agent_browser', open: async () => ({ session_id: 'o1', page: {} }),
+    act: async () => { throw Object.assign(new Error('the POST lost its answer'), { code: 'navigation_failed' }); } };
+  const store2 = { approval: 'none', label: 't', async get(ref) { return ref === 'other-site' ? { record: { ref, origin: 'https://other.example' }, secret: {} } : null; } };
+  const { b, h } = mk(tmp(), { worker, store: store2 });
+  const used = [];
+  const append = b.log.append.bind(b.log);
+  b.log.append = (e) => { if (e.type === 'grant.used') used.push(e.detail); return append(e); };
+  const ask = async (a) => { const g = await h['grant.request']({ mode: 'one_shot', ttl_seconds: 600, purpose: 'p', credential: 'other-site', ...a }, env('x', {})); b.decide(g.grant_id, true); return g.grant_id; };
+  const look = await ask({ ops: ['search'], mode: 'standing' });
+  const { session_id } = await h['browser.open']({ grant_id: look, url: 'https://other.example/' }, env('x', {}));
+  const edit = await ask({ ops: ['edit_order'], constraints: { changes: [{ item: 'milk', quantity: 2 }] } });
+  const code = await h['browser.act']({ grant_id: look, session_id, action: 'click', target: 'Save changes', book_grant_id: edit }, env('x', {})).then(() => 'ok', (e) => e.code);
+  assert.equal(code, 'navigation_failed');
+  assert.equal(b.grants.get(edit).state, 'consumed');
+  assert.deepEqual(used.filter((d) => d.browser === 'act').map((d) => [d.op, d.status]), [['edit_order', 'unknown']]);
+});
+
 test('a failed log write doesn\'t skip the clean-up: sessions close and the core hears, on revoke, decide and sweep', async () => {
   const closed = [];
   const worker = { mode: 'agent_browser', open: async () => ({ session_id: `w${closed.length}`, page: {} }), close: async ({ session_id }) => { closed.push(session_id); } };
