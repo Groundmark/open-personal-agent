@@ -676,3 +676,22 @@ test('a spent one-shot grant\'s sessions close with it, and the sweep closes any
   assert.deepEqual(closed, ['o1', 'left']);
   assert.equal(b.sessions.size, 0);
 });
+
+test('always allowed: a search on a site the person listed is approved at once, without a passkey, and logged so; nothing else is', async () => {
+  const svc = { approval: 'none', label: 't', async get(ref) { return ['table.example', 'other.example'].includes(ref) ? { record: { ref, kind: 'service' }, secret: null } : null; } };
+  assert.throws(() => mk(tmp(), { store: svc, alwaysAllowed: { 'table.example': ['search', 'book'] } }), /only "search"/);
+  const { b, h, events, dir } = mk(tmp(), { store: svc, alwaysAllowed: { 'table.example': ['search'] } });
+  const look = (credential) => h['grant.request']({ credential, ops: ['search'], mode: 'standing', ttl_seconds: 7 * 24 * 3600, purpose: 'Check availability' }, env('grant.request', {}));
+  const g = await look('table.example');
+  assert.equal(g.state, 'approved');
+  assert.equal(g.approve_url, null);
+  assert.match(g.summary, /for 7 days: Check availability$/);
+  assert.equal(b.grants.get(g.grant_id).state, 'approved');
+  assert.deepEqual(events, []);   // the core gets the answer in the reply, not as an event
+  const log = fs.readFileSync(path.join(dir, 'actions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(log.filter((r) => r.grant_id === g.grant_id).map((r) => [r.type, r.detail.by ?? null]), [['grant.requested', null], ['grant.approved', 'settings']]);
+  // Another site, or booking on the listed one, still waits for the person.
+  assert.equal((await look('other.example')).state, 'pending');
+  const book = await h['grant.request']({ credential: 'table.example', ops: ['book'], constraints: BOOK, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book' }, env('grant.request', {}));
+  assert.equal(book.state, 'pending');
+});
