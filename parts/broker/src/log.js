@@ -13,7 +13,7 @@ import { createHash, sign } from 'node:crypto';
 import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync } from 'node:fs';
 import { canonicalize } from './jcs.js';
 
-export const ENTRY_TYPES = ['identity', 'grant.create', 'approval', 'use', 'refusal', 'revoke', 'expire', 'passkey.register'];
+export const ENTRY_TYPES = ['identity', 'grant.create', 'approval', 'use', 'refusal', 'revoke', 'expire', 'passkey.register', 'details.changed'];
 export const REFUSAL_REASONS = ['no_grant', 'locked', 'out_of_scope', 'revoked', 'expired'];
 export const ZERO_HASH = '0'.repeat(64);
 

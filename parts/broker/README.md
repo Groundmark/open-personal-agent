@@ -28,6 +28,8 @@ The credential broker: it holds the person's secrets and acts on them under gran
 **Known limits:**
 - If the action log can't be written (a full disk, say) after a binding act went through, the core is told the call failed, though the act happened. Planned: answer with an unknown outcome instead, which the core already reports as "couldn't confirm".
 
+**My details** (our addition, proposed for contracts 0.5): the person's name and phone (`src/details.js`, `details.json`, mode 0600), set, shown or removed from the chat with the passkey (`/approve/details`; each change logged in `admin.jsonl` without the values). A relying-party tool marked `"share_contact": true` gets them as `contact` in the body of the exact request the grant fixes, so the passkey approves them and the approval page shows them ("Shares"). The core gets only which fields are shared, never the values; the summary says "sharing your name and phone number".
+
 ```
-npm test   # 70 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
+npm test   # 72 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
 ```

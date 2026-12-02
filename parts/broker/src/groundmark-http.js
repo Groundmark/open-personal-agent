@@ -68,18 +68,20 @@ export function webServices(config = {}, { key, keyid, fetchImpl } = {}) {
     tools: Object.fromEntries(Object.entries(s.tools).map(([tool, t]) => {
       const method = (t.method ?? 'GET').toUpperCase();
       if (method !== 'GET' && !BINDING.has(t.op)) throw new Error(`web_services ${server}/${tool}: a ${t.op} tool must use GET; only binding ops may change anything`);
+      if (t.share_contact && method === 'GET') throw new Error(`web_services ${server}/${tool}: share_contact needs a binding tool with a body`);
       const fixed = new Set(new URL(t.path, s.base_url).searchParams.keys());
-      const build = (args) => {
+      // contact: the person's details, only for a tool that asks for them (share_contact), fixed in the grant.
+      const build = (args, contact = null) => {
         const url = new URL(t.path, s.base_url);
         // Arguments never replace a query parameter fixed in the configured path (an action=, say).
         const clash = Object.keys(args).find((k) => fixed.has(k));
         if (clash !== undefined) throw Object.assign(new Error(`argument "${clash}" would replace a fixed query parameter`), { local: true, definite: true });
         if (method === 'GET') for (const [k, v] of Object.entries(args)) url.searchParams.set(k, String(v));
-        return { method, url: url.href, body: method === 'GET' ? undefined : canonicalize(args) };
+        return { method, url: url.href, body: method === 'GET' ? undefined : canonicalize(t.share_contact && contact ? { ...args, contact } : args) };
       };
-      const describe = (args) => { const r = build(args); return { method: r.method, url: r.url, ...(r.body !== undefined ? { content_digest: contentDigest(r.body) } : {}) }; };
-      const run = async (args) => {
-        const r = build(args);
+      const describe = (args, contact) => { const r = build(args, contact); return { method: r.method, url: r.url, ...(r.body !== undefined ? { content_digest: contentDigest(r.body) } : {}) }; };
+      const run = async (args, _secret, contact) => {
+        const r = build(args, contact);
         const res = await call(r.url, { method: r.method, body: r.body });
         // 4xx (other than 408/429) is the relying party saying it didn't do it; 5xx and the rest leave it unknown.
         // So does a redirect (3xx): it isn't followed, and a POST may have been done before it (a 303, say).
@@ -89,7 +91,7 @@ export function webServices(config = {}, { key, keyid, fetchImpl } = {}) {
         }
         return { ...res.json, groundmark: { presented: true, verified: true } };
       };
-      return [tool, { op: t.op, describe, run }];
+      return [tool, { op: t.op, describe, run, shareContact: Boolean(t.share_contact) }];
     })),
   }]));
 }
