@@ -6,7 +6,7 @@
 // any standing grants that are live, so a password is a real way in.
 // A session cookie lasts 30 days. Signing in only lets the person talk to the agent; approvals still need the passkey.
 //
-//   HTTP (behind the tunnel):  GET /  the chat page    POST /api/signin/options, /api/signin, /api/signout
+//   HTTP (behind the tunnel):  GET /  the chat page    POST /api/signin/options, /api/signin, /api/signout, /api/clear
 //                              POST /api/signin/password, /api/password (set it, signed in)
 //                              POST /api/send          GET /api/events (server-sent events: the agent's messages)
 //                              POST /api/here          the page is open and in view (and what it has shown), for notifications
@@ -363,6 +363,13 @@ export class WebChannel {
       const m = /(?:^|;\s*)sid=([A-Za-z0-9_-]{43})/.exec(req.headers.cookie || '');
       if (m) this.#endSessions([sha(m[1])]);
       res.setHeader('set-cookie', 'sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0');
+      return json(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && path === '/api/clear') {
+      // Clear the chat: the catch-up buffer is emptied and every device is told to drop its copy. The marker stays in
+      // the buffer, so a device that opens later drops its copy too. The core's own record is not touched.
+      this.recent = [];
+      this.#publish({ who: 'system', kind: 'clear', at: new Date(this.now()).toISOString() });
       return json(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/password') {
