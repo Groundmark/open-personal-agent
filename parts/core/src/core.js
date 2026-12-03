@@ -113,7 +113,12 @@ export class Core {
         if (this.dead) throw Object.assign(new Error('core is stopping'), { code: 'unavailable' });
         const key = `${a.channel}:${a.from}`;
         // In the errand's queue, so it's saved between turns, never in the middle of one's checkpoints.
-        if (this.errands[key]) this.#queue(key, async () => { const e = this.errands[key]; if (e && !e.cleared) { e.cleared = true; this.#save(e); } });
+        if (this.errands[key]) this.#queue(key, async () => {
+          const e = this.errands[key];
+          if (!e) return;
+          this.#append({ errand_id: e.errand_id, type: 'clear', channel: a.channel });   // the clear itself is in the record
+          if (!e.cleared) { e.cleared = true; this.#save(e); }
+        });
         return {};
       },
       'grant.event': async ({ grant_id, state }) => {

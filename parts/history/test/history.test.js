@@ -123,6 +123,16 @@ test('errands and pairing', () => {
   assert.deepEqual(pairing(d).map(describe), ['pairing   signal: paired']);
 });
 
+test('a cleared chat is a line of its own: it verifies and reads plainly', () => {
+  const t = (n) => `2026-11-23T10:00:0${n}.000Z`;
+  const d = logs({ conversation: [
+    { ts: t(1), errand_id: E1, type: 'message', direction: 'in', channel: 'web', message_id: 'm1', text: 'Hello', attachments: [] },
+    { ts: t(2), errand_id: E1, type: 'clear', channel: 'web' },
+  ] });
+  assert.equal(brk(d, 'conversation'), undefined);   // no break: the type is known
+  assert.deepEqual(show(d, E1).filter((r) => r.src === 'conversation').map(describe), ['person    Hello', 'cleared   web: the person cleared the chat']);
+});
+
 test('cli: exit codes and --json', () => {
   const d = logs();
   const out = [];

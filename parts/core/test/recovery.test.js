@@ -534,6 +534,8 @@ test('clearing the chat: the next message starts a new errand, so the agent no l
     const before = w.state()['web:person'].errand_id;
     await core.handlers()['channel.clear']({ channel: 'web', from: 'person' });
     await until(() => w.state()['web:person'].cleared === true);
+    const logged = fs.readFileSync(path.join(w.dir, 'conversation.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(logged.filter((r) => r.type === 'clear').map((r) => [r.errand_id, r.channel]), [[before, 'web']]);   // the clear is logged
     await w.inbound(core, 'Do I have a booking?');
     await until(() => w.sent.length === 2);
     assert.notEqual(w.state()['web:person'].errand_id, before);
