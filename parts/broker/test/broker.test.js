@@ -544,6 +544,23 @@ test('a failed log write doesn\'t skip the clean-up: sessions close and the core
   assert.deepEqual(events.at(-1), [g2, 'expired']);
 });
 
+test('a booking that went through is reported as done even if the log write after it fails', async (t) => {
+  const rp = { svc: { credential: 'fake-table', tools: { book: { op: 'book', run: async () => ({ confirmation: 'CV-1' }) } } } };
+  const { b, h } = mk(tmp(), { mcp: rp });
+  const g = await h['grant.request']({ credential: 'fake-table', ops: ['book'], constraints: BOOK, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book' }, env('x', {}));
+  b.decide(g.grant_id, true);
+  const append = b.log.append.bind(b.log);
+  b.log.append = (e) => { if (e.type === 'grant.used') throw new Error('disk full'); return append(e); };
+  t.mock.method(console, 'error', () => {});
+  const r = await h['mcp.call']({ grant_id: g.grant_id, server: 'svc', tool: 'book', arguments: BOOK }, env('mcp.call', {}));
+  assert.deepEqual(r.content, { confirmation: 'CV-1' });          // not "failed": the person would book again
+  assert.equal(b.grants.get(g.grant_id).state, 'consumed');
+  assert.match(console.error.mock.calls[0].arguments[0], /used \(book, ok\) but the log write failed: disk full/);
+  // While the log can't be written, nothing new gets a grant.
+  b.log.append = () => { throw new Error('disk full'); };
+  await assert.rejects(h['grant.request']({ credential: 'fake-table', ops: ['book'], constraints: BOOK, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book' }, env('x', {})), /disk full/);
+});
+
 test('the actions log takes text that isn\'t well-formed, and still refuses a secret', async () => {
   const { ActionsLog, clip } = await import('../src/actions-log.js');
   const { generateKeyPairSync } = await import('node:crypto');
