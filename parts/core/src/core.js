@@ -107,6 +107,15 @@ export class Core {
         if (this.#accept(key, a)) this.#queue(key, () => this.#nextInbound(key));
         return {};
       },
+      // The person cleared the chat: the next message starts a new errand, as after the idle time (our addition). The
+      // conversation log keeps everything; an errand still owed something carries on until it's finished.
+      'channel.clear': async (a) => {
+        if (this.dead) throw Object.assign(new Error('core is stopping'), { code: 'unavailable' });
+        const key = `${a.channel}:${a.from}`;
+        // In the errand's queue, so it's saved between turns, never in the middle of one's checkpoints.
+        if (this.errands[key]) this.#queue(key, async () => { const e = this.errands[key]; if (e && !e.cleared) { e.cleared = true; this.#save(e); } });
+        return {};
+      },
       'grant.event': async ({ grant_id, state }) => {
         if (this.dead) throw Object.assign(new Error('core is stopping'), { code: 'unavailable' });
         const key = Object.keys(this.errands).find((k) => this.errands[k].grants?.[grant_id]);
@@ -126,7 +135,7 @@ export class Core {
   #accept(key, a) {
     let e = this.errands[key];
     if (a.message_id && (e?.seen.includes(a.message_id) || e?.inbox.some((m) => m.message_id === a.message_id))) return false;   // sent twice: already taken
-    if (!e || (this.now() - Date.parse(e.last_active) > this.idleMs && this.#finished(e))) {
+    if (!e || ((e.cleared || this.now() - Date.parse(e.last_active) > this.idleMs) && this.#finished(e))) {
       e = this.errands[key] = { errand_id: ulid(), channel: a.channel, to: a.from, transcript: [], grants: {}, inbox: [], outbox: [], seen: e?.seen ?? [], last_active: null };
       this.#save(e);
     }

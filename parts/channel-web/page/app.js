@@ -238,8 +238,8 @@
   let armed = null;
   $('clear').addEventListener('click', async () => {
     const b = $('clear');
-    if (!armed) { b.textContent = 'Tap again to clear'; armed = setTimeout(() => { armed = null; b.textContent = 'Clear chat'; }, 4000); return; }
-    clearTimeout(armed); armed = null; b.textContent = 'Clear chat';
+    if (!armed) { b.textContent = 'Tap again to clear'; armed = setTimeout(() => { armed = null; b.textContent = 'Clear'; }, 4000); return; }
+    clearTimeout(armed); armed = null; b.textContent = 'Clear';
     try { await api('/api/clear', {}); } catch (e) { if (e.status === 401) location.reload(); else add('them', `(Couldn't clear the chat: ${e.message})`); }
   });
   $('signout').addEventListener('click', async () => {

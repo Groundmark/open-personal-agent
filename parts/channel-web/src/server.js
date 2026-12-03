@@ -370,7 +370,10 @@ export class WebChannel {
       // the buffer, so a device that opens later drops its copy too. The core's own record is not touched.
       this.recent = [];
       this.#publish({ who: 'system', kind: 'clear', at: new Date(this.now()).toISOString() });
-      return json(res, 200, { ok: true });
+      // The agent starts a fresh conversation too. If the core can't be told, the screen is still cleared.
+      const at = new Date(this.now()).toISOString();
+      const r = await ask(this.cfg.core_socket, { op: 'channel.clear', id: ulid(), caller: `channel-${this.cfg.name}`, errand_id: null, ts: at, args: { channel: this.cfg.name, from: this.account } }, this.cfg.core_timeout_ms ?? CORE_TIMEOUT_MS).catch(() => ({ ok: false }));
+      return json(res, 200, { ok: true, agent: r.ok ? 'fresh' : 'unchanged' });
     }
     if (req.method === 'POST' && path === '/api/password') {
       // Only the passkey can change the password, and a change signs out everyone else: someone who got in with

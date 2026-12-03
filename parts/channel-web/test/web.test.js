@@ -469,6 +469,8 @@ test('clear chat: catch-up is emptied for every device, open pages are told, and
     assert.equal((await req(s.port, 'POST', '/api/clear', {}, { cookie })).status, 200);
     await new Promise((x) => setTimeout(x, 50));
     assert.match(got, /"kind":"clear"/);   // the open page is told
+    const told = s.inbound.find((r) => r.op === 'channel.clear');   // and the agent starts a fresh conversation
+    assert.deepEqual(told.args, { channel: 'web', from: pinned.credentialId });
     // A device that signs in later (signed out, say) gets only the marker, not the old messages; new ones follow.
     await s.coreSend({ channel: 'web', to: pinned.credentialId, text: 'Anything else?' });
     const later = await req(s.port, 'GET', '/api/events', undefined, { cookie, stream: true });
