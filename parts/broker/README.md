@@ -26,8 +26,8 @@ The credential broker: it holds the person's secrets and acts on them under gran
 **Rule:** a grant carries at most one binding op (`book`, `edit_order` or `pay`). The browser worker checks a click against one op only, so a grant that mixes them isn't fully checked.
 
 **Known limits:**
-- If the action log can't be written (a full disk, say) after a binding act went through, the core is told the call failed, though the act happened. Planned: answer with an unknown outcome instead, which the core already reports as "couldn't confirm".
+- If the action log can't be written (a full disk, say) just after an act went through, the act is reported as done, since it was, and the failure goes to the journal; that one entry is missing from the log. While the log stays unwritable, every new grant is refused.
 
 ```
-npm test   # 70 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
+npm test   # 71 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
 ```

@@ -121,9 +121,16 @@ export class Broker {
     return e;
   }
 
+  /**
+   * Called once the act has happened. A failed log write (a full disk, say) doesn't turn it into a failure: the
+   * caller still gets the result, so the person isn't told a booking failed when it went through and book again.
+   * The failure goes to the journal, and while the log stays unwritable every new grant is refused anyway.
+   */
   async #use(g, detail) {
     this.grants.use(g);
-    try { this.log.append({ errand_id: g.errand_id, type: 'grant.used', grant_id: g.grant_id, detail }); } finally {
+    try { this.log.append({ errand_id: g.errand_id, type: 'grant.used', grant_id: g.grant_id, detail }); }
+    catch (e) { console.error(`broker: ${g.grant_id} was used (${detail.op}, ${detail.status}) but the log write failed: ${e.message}`); }
+    finally {
       // A one-shot grant is spent by its use, and a session lives no longer than its grant.
       if (g.mode === 'one_shot') await this.#endSessions(g);
     }
