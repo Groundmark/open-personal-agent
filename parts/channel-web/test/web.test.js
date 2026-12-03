@@ -453,3 +453,31 @@ test('a session signed out while its request body is still arriving can\'t chang
     assert.equal((await req(s.port, 'POST', '/api/signin/password', { password: 'the real one 456' })).status, 200);
   } finally { s.stop(); }
 });
+
+test('clear chat: catch-up is emptied for every device, open pages are told, and only a signed-in page can do it', async () => {
+  const s = await setup();
+  try {
+    const { cookie } = await s.signIn();
+    await req(s.port, 'POST', '/api/send', { text: 'What times are free?' }, { cookie });
+    await s.coreSend({ channel: 'web', to: pinned.credentialId, text: '19:00 is free.' });
+    assert.equal((await req(s.port, 'POST', '/api/clear', {})).status, 401);
+    assert.equal((await req(s.port, 'POST', '/api/clear', {}, { cookie, origin: 'https://evil.example' })).status, 403);
+    const open = await req(s.port, 'GET', '/api/events', undefined, { cookie, stream: true });
+    let got = ''; open.on('data', (d) => { got += d; });
+    await new Promise((x) => setTimeout(x, 50));
+    assert.match(got, /19:00 is free/);
+    assert.equal((await req(s.port, 'POST', '/api/clear', {}, { cookie })).status, 200);
+    await new Promise((x) => setTimeout(x, 50));
+    assert.match(got, /"kind":"clear"/);   // the open page is told
+    const told = s.inbound.find((r) => r.op === 'channel.clear');   // and the agent starts a fresh conversation
+    assert.deepEqual(told.args, { channel: 'web', from: pinned.credentialId });
+    // A device that signs in later (signed out, say) gets only the marker, not the old messages; new ones follow.
+    await s.coreSend({ channel: 'web', to: pinned.credentialId, text: 'Anything else?' });
+    const later = await req(s.port, 'GET', '/api/events', undefined, { cookie, stream: true });
+    let caught = ''; later.on('data', (d) => { caught += d; });
+    await new Promise((x) => setTimeout(x, 50));
+    assert.doesNotMatch(caught, /What times|19:00/);
+    assert.match(caught, /"kind":"clear"[\s\S]*Anything else\?/);
+    open.destroy(); later.destroy();
+  } finally { s.stop(); }
+});

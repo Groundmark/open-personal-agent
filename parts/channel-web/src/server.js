@@ -6,7 +6,7 @@
 // any standing grants that are live, so a password is a real way in.
 // A session cookie lasts 30 days. Signing in only lets the person talk to the agent; approvals still need the passkey.
 //
-//   HTTP (behind the tunnel):  GET /  the chat page    POST /api/signin/options, /api/signin, /api/signout
+//   HTTP (behind the tunnel):  GET /  the chat page    POST /api/signin/options, /api/signin, /api/signout, /api/clear
 //                              POST /api/signin/password, /api/password (set it, signed in)
 //                              POST /api/send          GET /api/events (server-sent events: the agent's messages)
 //                              POST /api/here          the page is open and in view (and what it has shown), for notifications
@@ -364,6 +364,16 @@ export class WebChannel {
       if (m) this.#endSessions([sha(m[1])]);
       res.setHeader('set-cookie', 'sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0');
       return json(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && path === '/api/clear') {
+      // Clear the chat: the catch-up buffer is emptied and every device is told to drop its copy. The marker stays in
+      // the buffer, so a device that opens later drops its copy too. The core's own record is not touched.
+      this.recent = [];
+      this.#publish({ who: 'system', kind: 'clear', at: new Date(this.now()).toISOString() });
+      // The agent starts a fresh conversation too. If the core can't be told, the screen is still cleared.
+      const at = new Date(this.now()).toISOString();
+      const r = await ask(this.cfg.core_socket, { op: 'channel.clear', id: ulid(), caller: `channel-${this.cfg.name}`, errand_id: null, ts: at, args: { channel: this.cfg.name, from: this.account } }, this.cfg.core_timeout_ms ?? CORE_TIMEOUT_MS).catch(() => ({ ok: false }));
+      return json(res, 200, { ok: true, agent: r.ok ? 'fresh' : 'unchanged' });
     }
     if (req.method === 'POST' && path === '/api/password') {
       // Only the passkey can change the password, and a change signs out everyone else: someone who got in with

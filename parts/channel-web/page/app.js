@@ -1,5 +1,5 @@
 // The chat page. Plain browser JavaScript, no build step, no libraries. The conversation is kept on
-// this device only (localStorage); the server keeps none. Approval requests from the agent become a card
+// this device (localStorage); the server keeps only recent messages for catch-up, until "Clear chat". Approval requests from the agent become a card
 // with Approve (your passkey) and Decline, run here against /approve/<id> (passed to the broker).
 (function () {
   'use strict';
@@ -145,13 +145,15 @@
   let es = null;
   function start(me = {}) {
     offerPush(me.push).catch(() => {});
-    $('signin').hidden = true; composer.hidden = false; $('signout').hidden = false;
+    $('signin').hidden = true; composer.hidden = false; $('signout').hidden = false; $('clear').hidden = false;
     $('password').hidden = !state.passwordSignin || me.how !== 'passkey';   // only the passkey can set or change it
     log.replaceChildren(); state.msgs.forEach(render);
     es = new EventSource(`/api/events?after=${encodeURIComponent(state.cursor || '')}`);
     es.onmessage = (e) => {
       const ev = JSON.parse(e.data);
       state.cursor = ev.id;   // where to pick up next time; after a server restart it sends everything, and this skips what's shown
+      // The chat was cleared (here or on another device): drop this device's copy; what comes after shows as usual.
+      if (ev.kind === 'clear') { state.msgs = []; state.cards = {}; save(); log.replaceChildren(); typing = null; return shown(); }
       const key = ev.message_id || `${ev.client}|${ev.at}`;
       state.seen = (state.seen || []).slice(-300);
       if (state.seen.includes(key)) { save(); return shown(); }
@@ -231,6 +233,14 @@
     e.preventDefault();
     try { await api('/api/password', { password: $('new-pw').value }); $('new-pw').value = ''; $('pw-dialog').close(); add('them', '(Password saved. You can sign in with it on your computer.)'); }
     catch (err) { $('set-pw-status').textContent = err.message; }
+  });
+  // Clear chat, for every device: tap once, then again within 4 seconds to confirm.
+  let armed = null;
+  $('clear').addEventListener('click', async () => {
+    const b = $('clear');
+    if (!armed) { b.textContent = 'Tap again to clear'; armed = setTimeout(() => { armed = null; b.textContent = 'Clear'; }, 4000); return; }
+    clearTimeout(armed); armed = null; b.textContent = 'Clear';
+    try { await api('/api/clear', {}); } catch (e) { if (e.status === 401) location.reload(); else add('them', `(Couldn't clear the chat: ${e.message})`); }
   });
   $('signout').addEventListener('click', async () => {
     await api('/api/signout', {}).catch(() => {});
