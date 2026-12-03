@@ -5,7 +5,7 @@ Stand-ins for every part, per [contracts v0.2-draft](../contracts/). They need n
 ```
 npm ci
 npm run errand   # books a table end to end and prints the conversation and the history
-npm test         # the errand plus the refusals each contract promises (13 tests)
+npm test         # the errand plus the refusals each contract promises (36 tests)
 ```
 
 Needs Node 22+. The only dependencies are the schema validator (`ajv`, `ajv-formats`), pinned.
@@ -22,12 +22,23 @@ Needs Node 22+. The only dependencies are the schema validator (`ajv`, `ajv-form
 | `history/` | history.md | `show`, `verify`, `errands` over the three logs |
 | `errand/run.js` | core.md | A stand-in core running the booking errand, checking every request and response against `contracts/schemas/` |
 
+## Swapping in a real part
+
+Set an environment variable and the errand uses the real part instead of its fixture:
+
+| Variable | Part |
+|---|---|
+| `OPA_ROUTER_URL` | `parts/router`: e.g. `http://127.0.0.1:8411/infer` |
+| `OPA_BROKER_MODULE` | `parts/broker`: the path to `parts/broker/src/broker.js` (relative to where you run the command, or absolute). The fixture store, browser worker and MCP server are plugged into it, and approvals stand in for the passkey |
+
+The fake restaurant's confirmation numbers are derived from the booking, not random, so the same errand gives the same pages every run and a recorded model run replays exactly.
+
 ## Not covered yet
 
 - **A real-browser worker fixture** (Playwright against `site/`). The HTTP worker covers the contract, not JavaScript-heavy sites.
 - **A real MCP wire fixture.** `FAKE_MCP` is in-process; a fixture speaking the MCP protocol is still to come.
 - **Socket ownership.** The fixture runs as one Unix user, so it proves the caller by socket path and the `caller` field only. A real broker gives each socket to its caller's user (`0600`) and may check `SO_PEERCRED`.
-- **`standing_order_origins` and `edit_order` in the worker.** The read-only refusal is covered. A non-read-only session on a standing-order site doesn't yet demand an `edit_order` grant.
+- **`standing_order_origins` and `edit_order` in the worker.** The read-only refusal is covered. The worker can check only a booking page, so it refuses an `edit_order` click (`constraint_mismatch`) rather than click it unchecked. A non-read-only session on a standing-order site doesn't yet demand an `edit_order` grant.
 
 ## Contract questions settled in 0.2
 
