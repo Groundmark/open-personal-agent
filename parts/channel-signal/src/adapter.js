@@ -222,7 +222,7 @@ export class SignalChannel {
       throw Object.assign(new Error(`signal: ${e.message}`), { code: this.pairing.needs_repair ? 'not_paired' : 'channel_unavailable' });
     }
     // signal-cli runs with on-first-use trust, so it won't send to a changed key (someone who took over the number).
-    if ((r?.results ?? []).some((x) => x?.type === 'UNTRUSTED_IDENTITY')) {
+    if ((r?.results ?? []).some((x) => x?.type === 'IDENTITY_FAILURE')) {
       this.#keyChanged();
       throw Object.assign(new Error('the person\'s identity key changed'), { code: 'not_paired' });
     }

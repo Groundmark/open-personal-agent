@@ -167,7 +167,7 @@ test('a send to a changed identity key (a taken-over number) is refused and stop
   const s = await setup();
   try {
     await s.msg(PERSON, newPairingCode(s.dir));
-    s.ch.rpc = { call: async (m) => (m === 'send' ? { timestamp: 2, results: [{ type: 'UNTRUSTED_IDENTITY' }] } : []) };
+    s.ch.rpc = { call: async (m) => (m === 'send' ? { timestamp: 2, results: [{ type: 'IDENTITY_FAILURE' }] } : []) };
     await assert.rejects(s.ch.send({ to: PERSON, text: 'Approve: https://approve.example/a/X' }), (e) => e.code === 'not_paired');
     assert.equal(s.ch.status().needs_repair, true);
     await assert.rejects(s.ch.send({ to: PERSON, text: 'more' }), (e) => e.code === 'not_paired');
