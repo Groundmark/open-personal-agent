@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<header><span class="mark" aria-hidden="true"></span><h1>Your agent</h1><button id="password" type="button" class="link" hidden>Password</button><button id="signout" type="button" class="link" hidden>Sign out</button></header>
+<header><span class="mark" aria-hidden="true"></span><h1>Your agent</h1><button id="password" type="button" class="link" hidden>Password</button><button id="details" type="button" class="link" hidden>My details</button><button id="signout" type="button" class="link" hidden>Sign out</button></header>
 <div id="notify-bar" hidden><span id="notify-text">Get a notification when your agent needs you.</span><button id="notify" type="button">Turn on</button></div>
 <main id="log" aria-live="polite"></main>
 <section id="signin" hidden>
@@ -33,6 +33,18 @@
       <button type="button" class="eye" aria-label="Show password" data-for="new-pw"></button></div>
     <p id="set-pw-status" role="status"></p>
     <div class="row"><button type="submit" class="approve">Save</button><button type="button" id="set-pw-cancel" class="decline">Cancel</button></div>
+  </form>
+</dialog>
+<dialog id="det-dialog">
+  <form id="det-form" method="dialog">
+    <h2>My details</h2>
+    <p class="hint">Kept on your agent's own computer, with your passwords; the AI never sees them. A site gets them only when you approve a booking that asks for them, and the approval shows exactly what's sent.</p>
+    <p id="det-saved" class="hint"></p>
+    <label for="det-name">Name</label><input id="det-name" autocomplete="name" maxlength="80" placeholder="Your name">
+    <label for="det-phone">Phone</label><input id="det-phone" type="tel" autocomplete="tel" maxlength="30" placeholder="Optional">
+    <p id="det-status" role="status"></p>
+    <div class="row"><button type="submit" class="approve">Save with passkey</button><button type="button" id="det-close" class="decline">Close</button></div>
+    <div class="row small"><button type="button" id="det-show" class="link">Show saved</button><button type="button" id="det-remove" class="link">Remove</button></div>
   </form>
 </dialog>
 <form id="composer" hidden>

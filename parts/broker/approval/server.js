@@ -28,6 +28,8 @@ import { decodeCredentialPublicKey } from '@simplewebauthn/server/helpers';
 import { approvalChallenge, approvalRecord, checkAssertion, coseToJwk, COSE_ES256 } from './binding.js';
 import { PasskeyStore } from './passkeys.js';
 import { createBody } from '../src/grants.js';
+import { cleanDetails } from '../src/details.js';
+import { canonicalize } from '../src/jcs.js';
 import { SignedLog } from '../src/log.js';
 
 const BODY_LIMIT = 64 * 1024;
@@ -55,6 +57,7 @@ export function openEnrollment(stateDir, now = Date.now()) {
 
 export class PasskeyApproval {
   #o; #broker = null; #passkeys; #server = null; #static = new Map(); #enrollChallenges = new Map();
+  #detailAsks = new Map();   // id -> { what, challenge, expires }: a change to the person's details (or a look at them) waiting for the passkey
 
   /**
    * origins: where the page is reached, e.g. ["https://approve.groundmark.fyi"] (https, or http://localhost).
@@ -110,6 +113,10 @@ export class PasskeyApproval {
       return res.end(s.body);
     }
     if (req.method === 'GET' && path === '/') return html(res, 200, page('Approvals', '<h1>Approvals</h1><p>Open the link your agent sent you to see what it is asking for.</p>'));
+    // The person's details: set, removed or shown only with the passkey; whether any are saved is all that's public.
+    if (path === '/approve/details' && req.method === 'GET') { const d = this.#broker.details.get(); return send(res, 200, { ok: true, saved: d ? Object.keys(d) : [] }); }
+    if (path === '/approve/details/options' && req.method === 'POST') return this.#detailsOptions(req, res);
+    if (path === '/approve/details' && req.method === 'POST') return this.#detailsDo(req, res, origin);
     // A short link (/a/<code>) is the same page as the long one (/approve/<grant_id>).
     let m = path.match(new RegExp(`^/approve/(${ULID})(/options|/decline|/details|/revoke)?$`)) ?? path.match(/^\/a\/([0-9A-HJKMNP-TV-Z]{10})(\/options|\/decline|\/details|\/revoke)?$/);
     if (m) {
@@ -194,6 +201,50 @@ export class PasskeyApproval {
     }
     this.#passkeys.setCounter(reg.credentialId, v.authenticationInfo.newCounter);
     return send(res, 200, { ok: true, grant_id: id, state: 'approved' });
+  }
+
+  /**
+   * Step 1 of a details change or look: what the person wants ({ name, phone } to save, { remove: true }, or
+   * { show: true }). The passkey challenge is a hash of exactly that, so the assertion approves only it.
+   */
+  async #detailsOptions(req, res) {
+    const b = await readJson(req);
+    let what;
+    try { what = b?.show ? { show: true } : b?.remove ? { remove: true } : { set: cleanDetails(b) }; } catch (e) { return send(res, 400, { ok: false, error: 'bad_request', message: e.message }); }
+    const keys = this.#passkeys.list().filter((k) => k.rpId === this.#o.rpId);
+    if (!keys.length) return send(res, 409, { ok: false, error: 'no_passkey', message: 'no passkey is set up for this agent yet' });
+    const now = this.#o.now();
+    for (const [k, v] of this.#detailAsks) if (v.expires < now) this.#detailAsks.delete(k);
+    if (this.#detailAsks.size >= 20) return send(res, 429, { ok: false, error: 'busy' });
+    const id = randomBytes(12).toString('base64url');
+    const challenge = createHash('sha256').update(canonicalize({ purpose: 'opa-details-v1', id, what })).digest('base64url');
+    this.#detailAsks.set(id, { what, challenge, expires: now + TIMEOUT_MS });
+    const options = await generateAuthenticationOptions({ rpID: this.#o.rpId, challenge: Buffer.from(challenge, 'base64url'),
+      allowCredentials: keys.map((k) => ({ id: k.credentialId, transports: k.transports })), userVerification: 'required', timeout: TIMEOUT_MS });
+    return send(res, 200, { ...options, ask: id });
+  }
+
+  /** Step 2: the passkey's answer. Saves, removes or shows the details; each change is logged (admin.jsonl), without the values. */
+  async #detailsDo(req, res, origin) {
+    const b = await readJson(req);
+    const ask = this.#detailAsks.get(b?.ask);
+    if (!ask || ask.expires < this.#o.now()) return send(res, 410, { ok: false, error: 'expired', message: 'That took too long; try again.' });
+    this.#detailAsks.delete(b.ask);   // one try per challenge
+    const response = b.response;
+    const reg = typeof response?.id === 'string' ? this.#passkeys.get(response.id) : null;
+    if (!reg || reg.rpId !== this.#o.rpId) return send(res, 403, { ok: false, error: 'unknown_passkey' });
+    let v;
+    try {
+      v = await verifyAuthenticationResponse({ response, expectedChallenge: ask.challenge, expectedOrigin: this.#o.origins, expectedRPID: reg.rpId, expectedType: 'webauthn.get',
+        credential: { id: reg.credentialId, publicKey: Buffer.from(reg.publicKeyCose, 'base64url'), counter: reg.counter }, requireUserVerification: true });
+    } catch (e) { console.error(`approval: details assertion refused: ${e?.message}`); return send(res, 403, { ok: false, error: 'assertion_refused' }); }
+    if (!v.verified || v.authenticationInfo.userVerified !== true) return send(res, 403, { ok: false, error: 'assertion_refused' });
+    this.#passkeys.setCounter(reg.credentialId, v.authenticationInfo.newCounter);
+    const store = this.#broker.details;
+    if (ask.what.show) return send(res, 200, { ok: true, details: store.get() });
+    if (ask.what.remove) store.remove(); else store.set(ask.what.set);
+    this.adminLog?.append('details.changed', { fields: ask.what.remove ? [] : Object.keys(ask.what.set), passkey_credential_id: reg.credentialId });
+    return send(res, 200, { ok: true, saved: ask.what.remove ? [] : Object.keys(ask.what.set) });
   }
 
   #decline(res, id) {
@@ -313,6 +364,12 @@ export function constraintRows(c) {
   return rows;
 }
 
+/** The person's details a booking sends (in the request itself, so the passkey covers them). */
+function shareRow(g) {
+  const d = g.request?.shares;
+  return d ? ['Shares', `Your name: ${d.name}${d.phone ? `, phone: ${d.phone}` : ''}`] : null;
+}
+
 /** The call a binding grant allows: the HTTP request for a relying party, or the MCP server and tool. */
 function callRow(g) {
   if (g.request?.url) return ['Sends', `${g.request.method} ${g.request.url}`];
@@ -335,6 +392,7 @@ export function facts(g) {
       : String(g.credential)]);
   const call = callRow(g);
   if (call) out.push(call);
+  if (shareRow(g)) out.push(shareRow(g));
   out.push(['How long', g.mode === 'one_shot' ? `Once, within ${mins} minutes` : `For ${mins >= 120 ? `${Math.round(mins / 60)} hours` : `${mins} minutes`}`]);
   out.push(['Why', g.purpose]);
   return out;
@@ -352,7 +410,7 @@ ${details(g.constraints)}
 <dl class="facts">
 <dt>It may</dt><dd>${g.ops.map((o) => esc(OP_WORDS[o] ?? o)).join(', ')}</dd>
 <dt>Using</dt><dd>${using(g)}</dd>
-${callRow(g) ? `<dt>${callRow(g)[0]}</dt><dd><code>${esc(callRow(g)[1])}</code></dd>\n` : ''}<dt>How long</dt><dd>${esc(howLong)}</dd>
+${callRow(g) ? `<dt>${callRow(g)[0]}</dt><dd><code>${esc(callRow(g)[1])}</code></dd>\n` : ''}${shareRow(g) ? `<dt>Shares</dt><dd>${esc(shareRow(g)[1])}</dd>\n` : ''}<dt>How long</dt><dd>${esc(howLong)}</dd>
 <dt>Why</dt><dd>${esc(g.purpose)}</dd>
 </dl>
 <button id="go" type="button">Approve with your passkey</button>

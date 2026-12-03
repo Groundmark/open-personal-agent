@@ -145,7 +145,7 @@
   let es = null;
   function start(me = {}) {
     offerPush(me.push).catch(() => {});
-    $('signin').hidden = true; composer.hidden = false; $('signout').hidden = false;
+    $('signin').hidden = true; composer.hidden = false; $('signout').hidden = false; $('details').hidden = false;
     $('password').hidden = !state.passwordSignin || me.how !== 'passkey';   // only the passkey can set or change it
     log.replaceChildren(); state.msgs.forEach(render);
     es = new EventSource(`/api/events?after=${encodeURIComponent(state.cursor || '')}`);
@@ -232,6 +232,26 @@
     try { await api('/api/password', { password: $('new-pw').value }); $('new-pw').value = ''; $('pw-dialog').close(); add('them', '(Password saved. You can sign in with it on your computer.)'); }
     catch (err) { $('set-pw-status').textContent = err.message; }
   });
+  // My details (name, phone): kept by the broker, behind /approve/details; every change or look needs the passkey.
+  const det = { status: (t) => { $('det-status').textContent = t; } };
+  det.saved = async () => {
+    try { const r = await api('/approve/details'); $('det-saved').textContent = r.saved.length ? `Saved now: ${r.saved.join(' and ')}.` : 'Nothing saved yet.'; } catch { $('det-saved').textContent = ''; }
+  };
+  // One passkey use for one thing: what's asked for is what the passkey approves.
+  det.withPasskey = async (what) => {
+    const o = await api('/approve/details/options', what);
+    det.status('Waiting for your passkey…');
+    return api('/approve/details', { ask: o.ask, response: await passkey(o) });
+  };
+  det.run = async (what, done) => {
+    try { const r = await det.withPasskey(what); det.status(done(r)); det.saved(); }
+    catch (e) { det.status(e.name === 'NotAllowedError' ? 'Cancelled.' : `Not done: ${e.message}`); }
+  };
+  $('details').addEventListener('click', () => { det.status(''); $('det-name').value = ''; $('det-phone').value = ''; det.saved(); $('det-dialog').showModal(); });
+  $('det-close').addEventListener('click', () => $('det-dialog').close());
+  $('det-form').addEventListener('submit', (e) => { e.preventDefault(); det.run({ name: $('det-name').value, phone: $('det-phone').value }, () => 'Saved ✓'); });
+  $('det-show').addEventListener('click', () => det.run({ show: true }, (r) => { $('det-name').value = r.details?.name ?? ''; $('det-phone').value = r.details?.phone ?? ''; return r.details ? 'Here they are.' : 'Nothing saved yet.'; }));
+  $('det-remove').addEventListener('click', () => det.run({ remove: true }, () => 'Removed.'));
   $('signout').addEventListener('click', async () => {
     await api('/api/signout', {}).catch(() => {});
     stopped = true; es?.close();

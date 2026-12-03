@@ -229,3 +229,36 @@ test('the person can revoke from the approval page: an approved grant, or a spen
     await assert.rejects(s.broker.handlers()['identity.declaration']({ grant_id: used.grant_id, act: 'book' }, { errand_id: null }), { code: 'grant_revoked' });
   } finally { await s.approval.close(); }
 });
+
+test('my details: set, shown and removed only with the passkey; the public sees only which fields are saved', async () => {
+  const s = await setup();
+  try {
+    const auth = new SoftAuthenticator();
+    await enroll(s, auth);
+    const go = async (what, opts = {}) => {
+      const o = (await call(s.port, 'POST', '/approve/details/options', what)).body;
+      if (!o.ask) return o;
+      return call(s.port, 'POST', '/approve/details', { ask: o.ask, response: await auth.assert(o, ORIGIN, opts) });
+    };
+    assert.deepEqual((await call(s.port, 'GET', '/approve/details')).body, { ok: true, saved: [] });
+    assert.match((await go({ name: '', phone: '555' })).message, /Enter your name/);
+    assert.equal((await go({ name: 'Joe Example', phone: '+1 (555) 010-1234' })).status, 200);
+    assert.deepEqual(s.broker.details.get(), { name: 'Joe Example', phone: '+1 (555) 010-1234' });
+    assert.equal((fs.statSync(path.join(s.dir, 'details.json')).mode & 0o777), 0o600);
+    assert.deepEqual((await call(s.port, 'GET', '/approve/details')).body, { ok: true, saved: ['name', 'phone'] });   // no values
+    assert.deepEqual((await go({ show: true })).body.details, { name: 'Joe Example', phone: '+1 (555) 010-1234' });
+    // An assertion is for one ask only: one for "show" can't save, and a reused ask is gone.
+    const o1 = (await call(s.port, 'POST', '/approve/details/options', { show: true })).body;
+    const o2 = (await call(s.port, 'POST', '/approve/details/options', { name: 'Mallory' })).body;
+    assert.equal((await call(s.port, 'POST', '/approve/details', { ask: o2.ask, response: await auth.assert(o1, ORIGIN) })).status, 403);
+    assert.equal((await call(s.port, 'POST', '/approve/details', { ask: o2.ask, response: await auth.assert(o2, ORIGIN) })).status, 410);
+    assert.equal(s.broker.details.get().name, 'Joe Example');
+    // No user verification: refused.
+    assert.equal((await go({ name: 'Someone Else' }, { uv: false })).status, 403);
+    assert.equal((await go({ remove: true })).status, 200);
+    assert.equal(s.broker.details.get(), null);
+    const admin = fs.readFileSync(path.join(s.dir, 'admin.jsonl'), 'utf8');
+    assert.match(admin, /"type":"details.changed"/);
+    assert.doesNotMatch(admin, /Joe Example|555/);   // the log says what changed, not the values
+  } finally { await s.approval.close(); }
+});

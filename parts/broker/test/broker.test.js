@@ -676,3 +676,35 @@ test('a spent one-shot grant\'s sessions close with it, and the sweep closes any
   assert.deepEqual(closed, ['o1', 'left']);
   assert.equal(b.sessions.size, 0);
 });
+
+test('my details: a booking at a site that asks carries them in the approved request; the core never sees the values', async () => {
+  const { webServices } = await import('../src/groundmark-http.js');
+  const { generateKeyPairSync } = await import('node:crypto');
+  const key = generateKeyPairSync('ed25519').privateKey;
+  const sent = [];
+  const fetchImpl = async (url, o) => { sent.push(JSON.parse(o.body)); return { status: 201, ok: true, headers: { get: () => null }, json: async () => ({ confirmation: 'CV-1' }) }; };
+  const cfg = { table: { credential: 'table.example', base_url: 'https://table.example', tools: {
+    book_table: { op: 'book', method: 'POST', path: '/api/bookings', share_contact: true } } } };
+  assert.throws(() => webServices({ t: { credential: 'c', base_url: 'https://x.example', tools: { look: { op: 'search', path: '/a', share_contact: true } } } }, { key, keyid: 'k' }), /share_contact/);
+  const svc = { approval: 'none', label: 't', async get(ref) { return ref === 'table.example' ? { record: { ref, kind: 'service' }, secret: null } : null; } };
+  const { b, h, dir } = mk(tmp(), { store: svc, mcp: webServices(cfg, { key, keyid: 'agent.example#k1', fetchImpl }) });
+  const ask = () => h['grant.request']({ credential: 'table.example', ops: ['book'], constraints: BOOK, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book' }, env('grant.request', {}));
+  // No details saved: nothing extra is sent.
+  const plain = await ask();
+  assert.doesNotMatch(plain.summary, /sharing/);
+  b.details.set({ name: 'Joe Example', phone: '+1 555 010 1234' });
+  const g = await ask();
+  assert.match(g.summary, /, sharing your name and phone number\.$/);
+  assert.deepEqual(g.request.shares, ['name', 'phone']);   // what the core gets: which, not the values
+  assert.doesNotMatch(JSON.stringify(g), /Joe Example|555/);
+  assert.doesNotMatch(JSON.stringify(await h['grant.status']({ grant_id: g.grant_id }, env('grant.status', {}))), /Joe Example|555/);
+  assert.notEqual(g.request.content_digest, plain.request.content_digest);   // the passkey covers the details too
+  const { facts } = await import('../approval/server.js');
+  assert.deepEqual(facts(b.grants.get(g.grant_id)).find(([k]) => k === 'Shares'), ['Shares', 'Your name: Joe Example, phone: +1 555 010 1234']);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'actions.jsonl'), 'utf8'), /Joe Example|555/);   // the log names the fields only
+  b.decide(g.grant_id, true);
+  // The details change after the approval: what's sent is still what was approved.
+  b.details.set({ name: 'Someone Else' });
+  await h['mcp.call']({ grant_id: g.grant_id, server: 'table', tool: 'book_table', arguments: BOOK }, env('mcp.call', {}));
+  assert.deepEqual(sent, [{ ...BOOK, contact: { name: 'Joe Example', phone: '+1 555 010 1234' } }]);
+});

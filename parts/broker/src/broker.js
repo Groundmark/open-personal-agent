@@ -9,6 +9,7 @@ import { createHash, createPublicKey, randomBytes, sign } from 'node:crypto';
 import { join } from 'node:path';
 import { ActionsLog, clip } from './actions-log.js';
 import { BINDING_OPS, BrokerError, GrantStore, MAX_CODE_WAIT_S, checkRequest, ulid } from './grants.js';
+import { DetailsStore } from './details.js';
 import { canonicalize } from './jcs.js';
 import { loadOrCreateIdentity } from './identity.js';
 
@@ -16,6 +17,9 @@ const BROWSE = ['read', 'search'];
 const kidOf = (publicKey) => createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16);
 const hostMatches = (host, domain) => host === domain || host.endsWith('.' + domain);
 const STORE_ERR = { not_found: 'credential_not_found', no_answer: 'store_no_answer', unavailable: 'store_unavailable' };
+
+/** The exact request as the core may see it: which details are shared, never their values. */
+const forCore = (r) => (r.shares ? { ...r, shares: Object.keys(r.shares) } : r);
 
 export class Broker {
   /**
@@ -31,6 +35,7 @@ export class Broker {
     this.agentKey = { ...a, kid: kidOf(a.publicKey) };
     this.log = new ActionsLog(join(stateDir, 'actions.jsonl'), b.privateKey);
     this.grants = new GrantStore(join(stateDir, 'grants.json'), { now });
+    this.details = new DetailsStore(stateDir);   // the person's name and phone, for sites that ask (details.js)
     Object.assign(this, { store, worker, mcp, approvals, operator, pendingSeconds, onGrantEvent, now });
     // Until a browser worker is configured, browser calls say so plainly.
     this.worker ??= new Proxy({ mode: 'agent_browser' }, { get: (t, k) => (k in t ? t[k] : async () => { throw new BrokerError('upstream_error', 'no browser worker is configured'); }) });
@@ -219,9 +224,11 @@ export class Broker {
     if (!found.length) return null;
     if (found.length > 1) throw new BrokerError('bad_request', `several tools could do this (${found.map((f) => `${f.server}/${f.tool}`).join(', ')}): name one in call`);
     const [{ server, tool, t }] = found;
+    // A site that asks for the person's name and phone gets them in the request itself, so the passkey covers them.
+    const shares = t.shareContact ? this.details.get() : null;
     let http = {};
-    try { if (t.describe) http = t.describe(a.constraints ?? {}); } catch (e) { throw new BrokerError('bad_request', e.message); }
-    return { server, tool, ...http };
+    try { if (t.describe) http = t.describe(a.constraints ?? {}, shares); } catch (e) { throw new BrokerError('bad_request', e.message); }
+    return { server, tool, ...http, ...(shares ? { shares } : {}) };
   }
 
   // ---- operations ----
@@ -256,24 +263,27 @@ export class Broker {
           : a.credential ? (named?.record.kind === 'service' ? null : a.credential) : `your signed-in ${new URL(a.session.origin).host} session`;
         const c = a.constraints;
         const day = (d) => { const t = new Date(`${d}T12:00:00Z`); return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }); };
-        const summary = a.ops.includes('book') ? `Book ${c.venue}, ${day(c.date)} at ${c.time}, ${c.party_size} ${c.party_size === 1 ? 'person' : 'people'}${target ? `, using ${target}` : ''}.`
+        let summary = a.ops.includes('book') ? `Book ${c.venue}, ${day(c.date)} at ${c.time}, ${c.party_size} ${c.party_size === 1 ? 'person' : 'people'}${target ? `, using ${target}` : ''}.`
           : a.ops.includes('edit_order') ? `Change your standing order (${c.changes.length} change(s)) using ${target}.`
             : `Let the agent ${a.ops.map((o) => ({ read: 'look at your account', search: 'search', login: 'sign in' })[o] ?? o).join(' and ')}${target ? ` with ${target}` : ` at ${a.credential}`} for ${a.ttl_seconds >= 3600 ? Math.round(a.ttl_seconds / 3600) + ' h' : Math.round(a.ttl_seconds / 60) + ' min'}: ${a.purpose}`;
         const request = this.#exactRequest(a);
+        // The summary goes to the core (and the model): it says that details are shared, never what they are.
+        if (request?.shares) summary = summary.replace(/\.$/, '') + `, sharing your ${request.shares.phone ? 'name and phone number' : 'name'}.`;
         const g = this.grants.create({
           errand_id: req.errand_id ?? null, credential: a.credential ?? null, session: a.session ?? null,
           domain, credential_ref, operator_present: !!a.operator_present, summary, request,
           ops: a.ops, constraints: a.constraints ?? null, mode: a.mode, ttl_seconds: a.ttl_seconds, purpose: a.purpose,
         });
         this.log.append({ errand_id: g.errand_id, type: 'grant.requested', grant_id: g.grant_id,
-          detail: { credential: g.credential, session: g.session, ops: g.ops, constraints: g.constraints, mode: g.mode, ttl_seconds: g.ttl_seconds, purpose: g.purpose, ...(request ? { request } : {}) } });
+          detail: { credential: g.credential, session: g.session, ops: g.ops, constraints: g.constraints, mode: g.mode, ttl_seconds: g.ttl_seconds, purpose: g.purpose,
+            ...(request ? { request: { ...request, ...(request.shares ? { shares: Object.keys(request.shares) } : {}) } } : {}) } });
         const approve_url = this.approvals.url(g);
-        return { grant_id: g.grant_id, state: 'pending', approve_url, summary: g.summary, ...(credential_ref ? { credential_ref } : {}), ...(request ? { request } : {}) };
+        return { grant_id: g.grant_id, state: 'pending', approve_url, summary: g.summary, ...(credential_ref ? { credential_ref } : {}), ...(request ? { request: forCore(request) } : {}) };
       },
 
       'grant.status': async ({ grant_id }) => {
         const g = this.grants.get(grant_id);
-        return { grant_id, state: g.state, approved_at: g.approved_at, expires_at: g.expires_at, uses: g.uses, last_used_at: g.last_used_at, ...(g.request ? { request: g.request } : {}) };
+        return { grant_id, state: g.state, approved_at: g.approved_at, expires_at: g.expires_at, uses: g.uses, last_used_at: g.last_used_at, ...(g.request ? { request: forCore(g.request) } : {}) };
       },
 
       'grant.revoke': async ({ grant_id, reason = '' }) => {
@@ -303,7 +313,7 @@ export class Broker {
             // A tool that became a relying party (or stopped being one) since the approval is not the approved call.
             if (Boolean(r.url) !== Boolean(t.describe)) throw new BrokerError('constraint_mismatch', 'the tool changed since the approval');
             if (r.url) {
-              let now = null; try { now = t.describe(args); } catch {}
+              let now = null; try { now = t.describe(args, r.shares ?? null); } catch {}
               if (!now || now.method !== r.method || now.url !== r.url || now.content_digest !== r.content_digest) throw new BrokerError('constraint_mismatch', 'the request differs from the one approved');
             }
           }
@@ -317,7 +327,7 @@ export class Broker {
           this.#still(req, { g, token }, t.op);
         } catch (e) { this.grants.release(g, token); throw e; }
         let content;
-        try { content = await t.run(args, secret); } catch (e) {
+        try { content = await t.run(args, secret, g.request?.shares ?? null); } catch (e) {
           // Refused here, before anything was sent (an argument that would replace a fixed query parameter).
           if (e.local) { this.grants.release(g, token); throw this.#refuse(req.errand_id, grant_id, new BrokerError('bad_request', e.message)); }
           // Only a definite refusal (the tool says nothing happened, e.g. HTTP 4xx) gives the grant back; anything
