@@ -58,7 +58,7 @@ if (cfg.vault?.type === 'bitwarden') {
   vault = new AgentAccessStore({ aacPath: cfg.vault.aac, session: cfg.vault.session, stateHome: cfg.vault.state_home });
 }
 const store = new CombinedStore({ services, vault });
-const broker = new Broker({ stateDir: cfg.state_dir, store, approvals: approval, operator: cfg.operator, pendingSeconds: cfg.pending_seconds ?? 1800, onGrantEvent: tellCore });
+const broker = new Broker({ stateDir: cfg.state_dir, store, approvals: approval, operator: cfg.operator, pendingSeconds: cfg.pending_seconds ?? 1800, alwaysAllowed: cfg.always_allowed ?? {}, onGrantEvent: tellCore });
 // Requests to them are signed as the agent (Groundmark): keyid is the agent's domain and the key's kid in its _agentid record.
 broker.mcp = webServices(services, { key: broker.agentKey.privateKey, keyid: cfg.agent_keyid });
 await approval.open(broker);

@@ -25,7 +25,13 @@ export class Broker {
    * onGrantEvent(grant_id, state, errand_id): tells the core. Channel adapters hear of code slots by asking (code.slots).
    */
   constructor({ stateDir, store, worker = null, mcp = {}, approvals, operator = 'opa.local', pendingSeconds = 1800,
-    onGrantEvent = () => {}, now = Date.now }) {
+    onGrantEvent = () => {}, now = Date.now, alwaysAllowed = {} }) {
+    // The person's own list of sites the agent may always look at (broker.json "always_allowed": { credential: ["search"] }).
+    // Only `search` (public listings) can be listed: anything else still needs the passkey.
+    for (const [cred, ops] of Object.entries(alwaysAllowed)) {
+      if (!Array.isArray(ops) || ops.some((o) => o !== 'search')) throw new Error(`always_allowed: only "search" can be allowed without asking (${cred})`);
+    }
+    this.alwaysAllowed = alwaysAllowed;
     const b = loadOrCreateIdentity(stateDir, 'broker'), a = loadOrCreateIdentity(stateDir, 'agent');
     this.brokerKey = { ...b, kid: kidOf(b.publicKey) };
     this.agentKey = { ...a, kid: kidOf(a.publicKey) };
@@ -255,10 +261,11 @@ export class Broker {
           ? (found ? `your login ${found.record.username} for ${domain}` : `a login for ${domain} from your vault (your vault will ask you which)`)
           : a.credential ? (named?.record.kind === 'service' ? null : a.credential) : `your signed-in ${new URL(a.session.origin).host} session`;
         const c = a.constraints;
+        const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
         const day = (d) => { const t = new Date(`${d}T12:00:00Z`); return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }); };
         const summary = a.ops.includes('book') ? `Book ${c.venue}, ${day(c.date)} at ${c.time}, ${c.party_size} ${c.party_size === 1 ? 'person' : 'people'}${target ? `, using ${target}` : ''}.`
           : a.ops.includes('edit_order') ? `Change your standing order (${c.changes.length} change(s)) using ${target}.`
-            : `Let the agent ${a.ops.map((o) => ({ read: 'look at your account', search: 'search', login: 'sign in' })[o] ?? o).join(' and ')}${target ? ` with ${target}` : ` at ${a.credential}`} for ${a.ttl_seconds >= 3600 ? Math.round(a.ttl_seconds / 3600) + ' h' : Math.round(a.ttl_seconds / 60) + ' min'}: ${a.purpose}`;
+            : `Let the agent ${a.ops.map((o) => ({ read: 'look at your account', search: 'search', login: 'sign in' })[o] ?? o).join(' and ')}${target ? ` with ${target}` : ` at ${a.credential}`} for ${a.ttl_seconds >= 86400 ? plural(Math.round(a.ttl_seconds / 86400), 'day') : a.ttl_seconds >= 3600 ? plural(Math.round(a.ttl_seconds / 3600), 'hour') : plural(Math.round(a.ttl_seconds / 60), 'minute')}: ${a.purpose}`;
         const request = this.#exactRequest(a);
         const g = this.grants.create({
           errand_id: req.errand_id ?? null, credential: a.credential ?? null, session: a.session ?? null,
@@ -267,6 +274,13 @@ export class Broker {
         });
         this.log.append({ errand_id: g.errand_id, type: 'grant.requested', grant_id: g.grant_id,
           detail: { credential: g.credential, session: g.session, ops: g.ops, constraints: g.constraints, mode: g.mode, ttl_seconds: g.ttl_seconds, purpose: g.purpose, ...(request ? { request } : {}) } });
+        // A standing search on a site the person listed in always_allowed is approved now, by their settings, with no
+        // passkey; the log says so. (Our addition, proposed for contracts 0.5.)
+        if (typeof a.credential === 'string' && a.mode === 'standing' && a.ops.every((o) => this.alwaysAllowed[a.credential]?.includes(o))) {
+          this.grants.decide(g.grant_id, true);
+          this.log.append({ errand_id: g.errand_id, type: 'grant.approved', grant_id: g.grant_id, detail: { passkey_credential_id: null, by: 'settings', bound_hash: g.hash } });
+          return { grant_id: g.grant_id, state: 'approved', approve_url: null, summary: g.summary, expires_at: g.expires_at };
+        }
         const approve_url = this.approvals.url(g);
         return { grant_id: g.grant_id, state: 'pending', approve_url, summary: g.summary, ...(credential_ref ? { credential_ref } : {}), ...(request ? { request } : {}) };
       },

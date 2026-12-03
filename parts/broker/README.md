@@ -28,6 +28,8 @@ The credential broker: it holds the person's secrets and acts on them under gran
 **Known limits:**
 - If the action log can't be written (a full disk, say) after a binding act went through, the core is told the call failed, though the act happened. Planned: answer with an unknown outcome instead, which the core already reports as "couldn't confirm".
 
+**Sites you always allow** (our addition, proposed for contracts 0.5): `broker.json` can list sites the agent may always look at, `"always_allowed": { "table.groundmark.fyi": ["search"] }`. A standing `search` grant on a listed site is approved when it's asked for, with no passkey; `grant.request` answers `state: "approved"` (no link) and the action log records `grant.approved` with `by: "settings"`. Only `search` (public listings) can be listed; the broker won't start with anything else there, so reading your account, signing in and every binding act still need the passkey.
+
 ```
-npm test   # 70 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
+npm test   # 71 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
 ```

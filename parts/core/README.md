@@ -6,7 +6,7 @@ The agent itself ([contract](../../contracts/core.md)): read the message, think,
 
 - **Errands** are kept per person and channel, saved to `errands.json`, so a restart resumes them. An errand idle for 6 hours ends; the next message starts a new one.
 - **The loop:** each message goes to `conversation.jsonl` (hash-chained; `parts/history` verifies it), then the model is asked with the errand's messages and the tools, tools run, and it repeats until the model answers (at most 8 steps).
-- **Tools the model sees:** `request_booking` (a one-shot `book` grant with exact constraints; the approval goes to the person with the agent's reply, as one message), `complete_booking` (only once the broker says the grant is approved; logs `identity.declaration`, then the binding `mcp.call`), and `search_tables` where a place offers it (a standing `search` grant).
+- **Tools the model sees:** `request_booking` (a one-shot `book` grant with exact constraints; the approval goes to the person with the agent's reply, as one message), `complete_booking` (only once the broker says the grant is approved; logs `identity.declaration`, then the binding `mcp.call`), and `search_tables` where a place offers it (a standing `search` grant; if the broker approves it at once, for a site the person always allows, the search runs straight away with no link).
 - **Approvals pause the errand.** The broker's `grant.event` resumes it: the model is told the person approved, declined or didn't answer. Several approvals asked for in one turn all go out with the reply.
 
 **After a crash or an outage** (details at the top of `src/core.js`):
@@ -21,7 +21,7 @@ The agent itself ([contract](../../contracts/core.md)): read the message, think,
 Not yet: `read_*`, sign-in tools (`ask_to_sign_in`, `sign_in_with_saved_login`, `enter_code`), `read_context`, `request_order_change`, deadlines from `notices`.
 
 ```
-npm test   # 34 tests, ~9 s. 7 with the fixtures around the real core (a booking end to end, a decline, recovery after a restart); 27 in test/recovery.test.js with stand-ins, including the real core killed with SIGKILL mid-turn and started again
+npm test   # 35 tests, ~9 s. 7 with the fixtures around the real core (a booking end to end, a decline, recovery after a restart); 28 in test/recovery.test.js with stand-ins, including the real core killed with SIGKILL mid-turn and started again
 ```
 
 Tried live with `anthropic/claude-haiku-5.5` (via `parts/router` and OpenRouter): it books straight away when the message has everything, and asks for what's missing otherwise.
