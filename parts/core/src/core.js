@@ -381,12 +381,16 @@ How bookings work: when the person wants a table and you know the place, date, t
     if (name === 'search_tables') {
       const s = this.services[a.service];
       if (!s?.search_tool) return { error: 'unknown_service', message: `known: ${Object.keys(this.services).join(', ')}` };
-      const [id] = Object.entries(e.grants).find(([, x]) => x.kind === 'search' && x.service === a.service && x.state === 'approved') ?? [];
+      let [id] = Object.entries(e.grants).find(([, x]) => x.kind === 'search' && x.service === a.service && x.state === 'approved') ?? [];
       if (!id) {
         const g = await this.#broker(e, 'grant.request', { credential: s.credential, ops: ['search'], mode: 'standing', ttl_seconds: 7 * 24 * 3600, purpose: `Check availability at ${s.name}` });
-        e.grants[g.grant_id] = { kind: 'search', state: 'pending', service: a.service, summary: g.summary };
-        (e.asks ??= []).push(`${g.summary}\nApprove: ${g.approve_url}`);
-        return { status: 'waiting_for_approval', note: 'The approval request goes to the person with your reply. Say in one short sentence that you need their OK to check availability.' };
+        e.grants[g.grant_id] = { kind: 'search', state: g.state === 'approved' ? 'approved' : 'pending', service: a.service, summary: g.summary };
+        // A site the person always lets the agent look at: the broker approved it already, so search now.
+        if (g.state !== 'approved') {
+          (e.asks ??= []).push(`${g.summary}\nApprove: ${g.approve_url}`);
+          return { status: 'waiting_for_approval', note: 'The approval request goes to the person with your reply. Say in one short sentence that you need their OK to check availability.' };
+        }
+        id = g.grant_id;
       }
       return (await this.#broker(e, 'mcp.call', { grant_id: id, server: s.server, tool: s.search_tool, arguments: a })).content;
     }

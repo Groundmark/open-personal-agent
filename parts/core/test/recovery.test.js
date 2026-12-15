@@ -524,3 +524,29 @@ test('a character split across two chunks arrives whole, both ways', async () =>
     srv.close();
   } finally { raw.close(); }
 });
+
+test('a search the broker approves at once (a site always allowed) runs straight away: no approval link, one look', async () => {
+  const w = await world((args) => {
+    const t = lastText(args);
+    if (t.startsWith('What times')) return use(['search_tables', { service: 'casa-verde', date: '2026-12-04', party_size: 2 }]);
+    if (t.includes('19:00')) return say('Free: 19:00.');
+    return say('Hmm.');
+  });
+  const looks = [];
+  w.broker.close();
+  w.broker = await serve(w.brokerSock, {
+    'grant.request': async () => ({ grant_id: 'S1', state: 'approved', approve_url: null, summary: 'Let the agent search at fake-mcp for 7 days: Check availability at Casa Verde' }),
+    'mcp.call': async (a) => { looks.push(a.grant_id); return { content: [{ type: 'text', text: '{"free_times":["19:00"]}' }] }; },
+  });
+  try {
+    const core = new Core(w.opts({ services: { 'casa-verde': { ...SERVICES['casa-verde'], search_tool: 'find_tables' } } }));
+    await w.inbound(core, 'What times are free on Friday for two?');
+    await until(() => w.sent.length === 1);
+    assert.equal(w.sent[0], 'Free: 19:00.');
+    assert.deepEqual(looks, ['S1']);
+    // A second look in the same errand reuses it.
+    await w.inbound(core, 'What times again?');
+    await until(() => w.sent.length === 2);
+    assert.deepEqual(looks, ['S1', 'S1']);
+  } finally { await w.stop(); }
+});

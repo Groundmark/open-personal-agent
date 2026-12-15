@@ -123,10 +123,12 @@ export class GrantStore {
     return g;
   }
 
-  decide(id, approve) {
+  /** by: 'settings' for a grant the person's always_allowed list approved (no passkey); remembered on the grant. */
+  decide(id, approve, by = null) {
     const g = this.get(id);
     if (g.state !== 'pending') throw new BrokerError(STATE_ERR[g.state] ?? 'bad_request', `${id} is already ${g.state}`);
     const now = this.#now();
+    if (by) g.approved_by = by;
     g.state = approve ? 'approved' : 'denied';
     g.approved_at = approve ? new Date(now).toISOString() : null;
     g.expires_at = approve ? new Date(now + g.ttl_seconds * 1000).toISOString() : null;

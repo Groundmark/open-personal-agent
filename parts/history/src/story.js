@@ -25,7 +25,7 @@ export function describe(r) {
   const t = r.type.padEnd(28);
   switch (r.type) {
     case 'grant.requested': return `${t}${d.mode} ${(d.ops || []).join('+')} on ${grantWhat(d)}${d.purpose ? `: ${d.purpose}` : ''}`;
-    case 'grant.approved': return `${t}with passkey ${d.passkey_credential_id ?? '?'}`;
+    case 'grant.approved': return `${t}${d.by === 'settings' ? 'by your settings (a site you always allow)' : `with passkey ${d.passkey_credential_id ?? '?'}`}`;
     case 'grant.used': return `${t}${d.op}${d.browser ? ` (${d.browser}${d.target ? ` "${d.target}"` : ''})` : ''} ${d.status ?? ''}`
       + `${d.confirmation ? ` confirmation ${d.confirmation}` : ''}${d.store_approval ? ` store asked the person: ${d.store_approval}` : ''}`
       + `${d.source ? ` code from ${d.source}` : ''}${d.mode ? ` [${d.mode}${d.conforming === false ? ', NOT conforming' : ''}]` : ''}`;

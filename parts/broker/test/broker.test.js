@@ -676,3 +676,65 @@ test('a spent one-shot grant\'s sessions close with it, and the sweep closes any
   assert.deepEqual(closed, ['o1', 'left']);
   assert.equal(b.sessions.size, 0);
 });
+
+test('always allowed: a search on a site the person listed is approved at once, without a passkey, and logged so; nothing else is', async () => {
+  const svc = { approval: 'none', label: 't', async get(ref) { return ['table.example', 'other.example'].includes(ref) ? { record: { ref, kind: 'service' }, secret: null } : null; } };
+  assert.throws(() => mk(tmp(), { store: svc, alwaysAllowed: { 'table.example': ['search', 'book'] } }), /only "search"/);
+  assert.throws(() => mk(tmp(), { store: svc, alwaysAllowed: { 'table.example': [] } }), /only "search"/);   // an empty list too
+  const { b, h, events, dir } = mk(tmp(), { store: svc, alwaysAllowed: { 'table.example': ['search'] } });
+  const look = (credential) => h['grant.request']({ credential, ops: ['search'], mode: 'standing', ttl_seconds: 7 * 24 * 3600, purpose: 'Check availability' }, env('grant.request', {}));
+  const g = await look('table.example');
+  assert.equal(g.state, 'approved');
+  assert.equal(g.approve_url, null);
+  // The reply the 0.5 schema allows for it (grant.request.result): approve_url null, expires_at set, nothing else.
+  assert.deepEqual(Object.keys(g).sort(), ['approve_url', 'expires_at', 'grant_id', 'state', 'summary']);
+  assert.equal(Date.parse(g.expires_at) - Date.parse(b.grants.get(g.grant_id).approved_at), 7 * 24 * 3600 * 1000);
+  assert.equal(new Date(g.expires_at).toISOString(), g.expires_at);
+  assert.match(g.summary, /for 7 days: Check availability$/);
+  assert.equal(b.grants.get(g.grant_id).state, 'approved');
+  assert.deepEqual(events, []);   // the core gets the answer in the reply, not as an event
+  const log = fs.readFileSync(path.join(dir, 'actions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(log.filter((r) => r.grant_id === g.grant_id).map((r) => [r.type, r.detail.by ?? null]), [['grant.requested', null], ['grant.approved', 'settings']]);
+  // Another site, or booking on the listed one, still waits for the person.
+  assert.equal((await look('other.example')).state, 'pending');
+  const book = await h['grant.request']({ credential: 'table.example', ops: ['book'], constraints: BOOK, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book' }, env('grant.request', {}));
+  assert.equal(book.state, 'pending');
+});
+
+test('always allowed: only a web service with no secret behind it can be listed; a login never goes without the passkey', async () => {
+  const items = {
+    'table.example': { record: { ref: 'table.example', kind: 'service' }, secret: null },
+    'shop.example': { record: { ref: 'shop.example', kind: 'login', username: 'sam' }, secret: { password: 'x' } },
+    'odd.example': { record: { ref: 'odd.example', kind: 'service' }, secret: { token: 'x' } },
+  };
+  const svc = { approval: 'none', label: 't', async get(ref) { return items[ref] ?? null; } };
+  const starts = (list) => mk(tmp(), { store: svc, alwaysAllowed: list }).b.checkAlwaysAllowed().then(() => 'ok', (e) => e.message);
+  assert.equal(await starts({ 'table.example': ['search'] }), 'ok');
+  assert.match(await starts({ 'shop.example': ['search'] }), /shop\.example must be a web service with no secret/);
+  assert.match(await starts({ 'odd.example': ['search'] }), /odd\.example must be a web service with no secret/);
+  assert.match(await starts({ 'gone.example': ['search'] }), /gone\.example must be a web service/);
+  // Even if it got past the start, a listed login still waits for the person.
+  const { h } = mk(tmp(), { store: svc, alwaysAllowed: { 'shop.example': ['search'] } });
+  const g = await h['grant.request']({ credential: 'shop.example', ops: ['search'], mode: 'standing', ttl_seconds: 3600, purpose: 'look' }, env('grant.request', {}));
+  assert.equal(g.state, 'pending');
+});
+
+test('always allowed: browser sessions under a grant approved by settings are read-only, and stay so after a restart', async () => {
+  const opened = [];
+  const worker = { mode: 'agent_browser', open: async (a) => { opened.push(a.read_only); return { session_id: `o${opened.length}`, page: {} }; } };
+  const svc = { approval: 'none', label: 't', async get(ref) { return ref === 'table.example' ? { record: { ref, kind: 'service', origin: 'https://table.example' }, secret: null } : null; } };
+  const dir = tmp();
+  const { b, h } = mk(dir, { store: svc, worker, alwaysAllowed: { 'table.example': ['search'] } });
+  const look = await h['grant.request']({ credential: 'table.example', ops: ['search'], mode: 'standing', ttl_seconds: 3600, purpose: 'look' }, env('grant.request', {}));
+  assert.equal(look.state, 'approved');
+  await h['browser.open']({ grant_id: look.grant_id, url: 'https://table.example/' }, env('x', {}));
+  await h['browser.open']({ grant_id: look.grant_id, url: 'https://table.example/', read_only: false }, env('x', {}));
+  const h2 = mk(dir, { store: svc, worker, alwaysAllowed: { 'table.example': ['search'] } }).h;
+  await h2['browser.open']({ grant_id: look.grant_id, url: 'https://table.example/' }, env('x', {}));
+  // The same search grant approved with the passkey opens a session that can submit forms.
+  b.alwaysAllowed = {};
+  const byPasskey = await h['grant.request']({ credential: 'table.example', ops: ['search'], mode: 'standing', ttl_seconds: 3600, purpose: 'look' }, env('grant.request', {}));
+  b.decide(byPasskey.grant_id, true, { passkey_credential_id: 'pk1' });
+  await h['browser.open']({ grant_id: byPasskey.grant_id, url: 'https://table.example/' }, env('x', {}));
+  assert.deepEqual(opened, [true, true, true, false]);
+});
