@@ -524,3 +524,61 @@ test('a character split across two chunks arrives whole, both ways', async () =>
     srv.close();
   } finally { raw.close(); }
 });
+
+const clears = (w) => fs.readFileSync(path.join(w.dir, 'conversation.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.type === 'clear');
+
+test('clearing the chat: logged before the answer, and the next message starts a new errand without the old conversation', async () => {
+  const w = await world(() => say('OK.'));
+  try {
+    const core = new Core(w.opts());
+    // No errand yet: still logged, with errand_id null.
+    assert.deepEqual(await core.handlers()['channel.clear']({ channel: 'web', from: 'person' }), {});
+    assert.deepEqual(clears(w).map((r) => [r.errand_id, r.channel]), [[null, 'web']]);
+    await w.inbound(core, 'Book a table for Friday');
+    await until(() => w.sent.length === 1);
+    const before = w.state()['web:person'].errand_id;
+    await core.handlers()['channel.clear']({ channel: 'web', from: 'person' });
+    // Already on disk when the channel hears back: the line, and that the errand is over.
+    assert.deepEqual(clears(w).map((r) => r.errand_id), [null, before]);
+    assert.equal(w.state()['web:person'].cleared, true);
+    await w.inbound(core, 'Do I have a booking?');
+    await until(() => w.sent.length === 2);
+    assert.notEqual(w.state()['web:person'].errand_id, before);
+    assert.deepEqual(w.infers.at(-1).messages.map((m) => m.content), ['Do I have a booking?']);
+    // A clear once that errand is over again (cleared, nothing waiting) is logged with no errand.
+    await core.handlers()['channel.clear']({ channel: 'web', from: 'person' });
+    await core.handlers()['channel.clear']({ channel: 'web', from: 'person' });
+    assert.deepEqual(clears(w).slice(2).map((r) => r.errand_id), [w.state()['web:person'].errand_id, null]);
+  } finally { await w.stop(); }
+});
+
+test('clearing the chat while an approval is waiting: the errand carries on until it is decided, then the next message starts afresh', async () => {
+  const w = await world(booking);
+  try {
+    const core = new Core(w.opts());
+    await w.inbound(core, 'Book Casa Verde for Friday');
+    await until(() => w.sent.length === 1);
+    const before = w.state()['web:person'].errand_id;
+    await core.handlers()['channel.clear']({ channel: 'web', from: 'person' });
+    assert.deepEqual(clears(w).map((r) => r.errand_id), [before]);
+    await w.inbound(core, 'Is it done yet?');   // still waiting: same errand
+    await until(() => w.sent.length === 2);
+    assert.equal(w.state()['web:person'].errand_id, before);
+    await core.handlers()['grant.event']({ grant_id: 'G1', state: 'denied' });
+    await until(() => w.sent.length === 3);
+    await w.inbound(core, 'Hello again');
+    await until(() => w.sent.length === 4);
+    assert.notEqual(w.state()['web:person'].errand_id, before);
+  } finally { await w.stop(); }
+});
+
+test('a clear that cannot be logged is answered with an error, and the core stops', async () => {
+  const w = await world(() => say('OK.'));
+  try {
+    const core = new Core(w.opts());
+    const log = path.join(w.dir, 'conversation.jsonl');
+    fs.rmSync(log, { force: true }); fs.mkdirSync(log);
+    await assert.rejects(core.handlers()['channel.clear']({ channel: 'web', from: 'person' }));
+    assert.equal(core.dead, true);
+  } finally { await w.stop(); }
+});

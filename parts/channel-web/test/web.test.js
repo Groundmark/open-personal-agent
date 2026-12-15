@@ -453,3 +453,61 @@ test('a session signed out while its request body is still arriving can\'t chang
     assert.equal((await req(s.port, 'POST', '/api/signin/password', { password: 'the real one 456' })).status, 200);
   } finally { s.stop(); }
 });
+
+const ASK = 'It needs your approval.\n\nBook Casa Verde, Fri 27 Nov at 19:00, 2 people.\nApprove: https://approve.example.test/a/K7QM2XR4PD';
+
+test('clear chat: once the core has it, catch-up is emptied (but for approvals) for every device, and only a signed-in page can do it', async () => {
+  const s = await setup();
+  try {
+    const { cookie } = await s.signIn();
+    await req(s.port, 'POST', '/api/send', { text: 'What times are free?' }, { cookie });
+    await s.coreSend({ channel: 'web', to: pinned.credentialId, text: ASK });
+    await s.coreSend({ channel: 'web', to: pinned.credentialId, text: '19:00 is free.' });
+    assert.equal((await req(s.port, 'POST', '/api/clear', {})).status, 401);
+    assert.equal((await req(s.port, 'POST', '/api/clear', {}, { cookie, origin: 'https://evil.example' })).status, 403);
+    assert.equal(s.inbound.filter((r) => r.op === 'channel.clear').length, 0);
+    const open = await req(s.port, 'GET', '/api/events', undefined, { cookie, stream: true });
+    let got = ''; open.on('data', (d) => { got += d; });
+    await new Promise((x) => setTimeout(x, 50));
+    assert.match(got, /19:00 is free/);
+    const before = s.ch.seq;
+    assert.equal((await req(s.port, 'POST', '/api/clear', {}, { cookie })).status, 200);
+    await new Promise((x) => setTimeout(x, 50));
+    assert.match(got, /"kind":"clear"/);   // the open page is told
+    const told = s.inbound.find((r) => r.op === 'channel.clear');   // and the core was asked first
+    assert.deepEqual(told.args, { channel: 'web', from: pinned.credentialId });
+    // A device that signs in later (signed out, say) gets the approval request still waiting and the marker, not the
+    // rest of the old messages; new ones follow.
+    await s.coreSend({ channel: 'web', to: pinned.credentialId, text: 'Anything else?' });
+    const later = await req(s.port, 'GET', '/api/events', undefined, { cookie, stream: true });
+    let caught = ''; later.on('data', (d) => { caught += d; });
+    await new Promise((x) => setTimeout(x, 50));
+    assert.doesNotMatch(caught, /What times|19:00 is free/);
+    assert.match(caught, /Approve: https:\/\/approve\.example\.test\/a\/K7QM2XR4PD[\s\S]*"kind":"clear"[\s\S]*Anything else\?/);
+    // The clear outlives the catch-up window: a device last here before it still drops its old copy.
+    for (let i = 0; i < 101; i++) await s.coreSend({ channel: 'web', to: pinned.credentialId, text: `n${i}` });
+    const away = await req(s.port, 'GET', `/api/events?after=${s.ch.boot}.${before}`, undefined, { cookie, stream: true });
+    let back = ''; away.on('data', (d) => { back += d; });
+    await new Promise((x) => setTimeout(x, 50));
+    assert.match(back, /"kind":"clear"[\s\S]*n100/);
+    open.destroy(); later.destroy(); away.destroy();
+  } finally { s.stop(); }
+});
+
+test('clear chat with the core down: nothing is cleared, and the page is told', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opa-web-clear-'));
+  const s = await setup({ core_socket: path.join(dir, 'nobody.sock') });
+  try {
+    const { cookie } = await s.signIn();
+    await s.coreSend({ channel: 'web', to: pinned.credentialId, text: '19:00 is free.' });
+    const r = await req(s.port, 'POST', '/api/clear', {}, { cookie });
+    assert.equal(r.status, 503);
+    assert.match(r.body.message, /nothing was cleared/);
+    const ev = await req(s.port, 'GET', '/api/events', undefined, { cookie, stream: true });
+    let got = ''; ev.on('data', (d) => { got += d; });
+    await new Promise((x) => setTimeout(x, 50));
+    assert.match(got, /19:00 is free/);
+    assert.doesNotMatch(got, /"kind":"clear"/);
+    ev.destroy();
+  } finally { s.stop(); }
+});

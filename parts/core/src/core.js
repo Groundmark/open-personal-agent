@@ -68,8 +68,8 @@ export class Core {
   }
 
   /**
-   * A checkpoint. With an errand, its live state becomes what's on disk for it. Every errand's inbox, seen and
-   * last_active are always saved as they are now (they only change where that's safe), so a message accepted
+   * A checkpoint. With an errand, its live state becomes what's on disk for it. Every errand's inbox, seen,
+   * last_active and cleared are always saved as they are now (they only change where that's safe), so a message accepted
    * during another step's checkpoint is never dropped. The new state counts only once it's on disk.
    */
   #save(e = null) {
@@ -77,7 +77,7 @@ export class Core {
     const key = e && Object.keys(this.errands).find((k) => this.errands[k] === e);
     if (key) next[key] = structuredClone(e);
     for (const [k, x] of Object.entries(this.errands)) {
-      if (next[k]?.errand_id === x.errand_id) next[k] = { ...next[k], inbox: structuredClone(x.inbox), seen: [...x.seen], last_active: x.last_active };
+      if (next[k]?.errand_id === x.errand_id) next[k] = { ...next[k], inbox: structuredClone(x.inbox), seen: [...x.seen], last_active: x.last_active, ...(x.cleared ? { cleared: true } : {}) };
     }
     try {
       writeFileSync(this.file + '.tmp', JSON.stringify(next), { mode: 0o600 });
@@ -107,6 +107,18 @@ export class Core {
         if (this.#accept(key, a)) this.#queue(key, () => this.#nextInbound(key));
         return {};
       },
+      // The person cleared the chat (contracts/core.md, channel.clear): the next message starts a new errand, as after
+      // the idle time. An errand still waiting on something carries on until it's done. Like a message, the clear is
+      // logged (and saved) before the channel hears "done"; if it can't be, the core stops and the channel hears an error.
+      'channel.clear': async (a) => {
+        if (this.dead) throw Object.assign(new Error('core is stopping'), { code: 'unavailable' });
+        if (!this.channels[a.channel]) throw Object.assign(new Error(`no channel ${a.channel}`), { code: 'bad_request' });
+        const e = this.errands[`${a.channel}:${a.from}`];
+        const open = e && !this.#over(e);
+        this.#append({ errand_id: open ? e.errand_id : null, type: 'clear', channel: a.channel });
+        if (open && !e.cleared) { e.cleared = true; this.#save(); }   // only the flag: a turn in progress isn't saved halfway
+        return {};
+      },
       'grant.event': async ({ grant_id, state }) => {
         if (this.dead) throw Object.assign(new Error('core is stopping'), { code: 'unavailable' });
         const key = Object.keys(this.errands).find((k) => this.errands[k].grants?.[grant_id]);
@@ -122,11 +134,16 @@ export class Core {
     return !e.resume && !e.inbox.length && !e.outbox.length && !e.asks?.length && !Object.values(e.grants ?? {}).some((g) => g.state === 'pending');
   }
 
+  /** The errand is over: cleared or idle, and nothing owed or waiting. The next message starts a new one. */
+  #over(e) {
+    return (e.cleared || this.now() - Date.parse(e.last_active) > this.idleMs) && this.#finished(e);
+  }
+
   /** Records an arriving message and saves it, before the channel hears "got it". Synchronous. False if it's a repeat. */
   #accept(key, a) {
     let e = this.errands[key];
     if (a.message_id && (e?.seen.includes(a.message_id) || e?.inbox.some((m) => m.message_id === a.message_id))) return false;   // sent twice: already taken
-    if (!e || (this.now() - Date.parse(e.last_active) > this.idleMs && this.#finished(e))) {
+    if (!e || this.#over(e)) {
       e = this.errands[key] = { errand_id: ulid(), channel: a.channel, to: a.from, transcript: [], grants: {}, inbox: [], outbox: [], seen: e?.seen ?? [], last_active: null };
       this.#save(e);
     }

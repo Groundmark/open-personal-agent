@@ -9,7 +9,7 @@ export const LOGS = {
     types: ['grant.requested', 'grant.approved', 'grant.denied', 'grant.used', 'grant.refused', 'grant.revoked',
       'grant.expired', 'browser.closed_on_grant_end', 'identity.declaration'] },
   context: { file: 'context-reads.jsonl', signer: 'context', types: ['context.read'] },
-  conversation: { file: 'conversation.jsonl', signer: null, types: ['message', 'pairing'] },
+  conversation: { file: 'conversation.jsonl', signer: null, types: ['message', 'pairing', 'clear'] },
 };
 
 // Field names that would mean a secret got into a log. The contract: secrets and one-time codes never appear.

@@ -18,6 +18,7 @@ const grantWhat = (d = {}) => (d.credential ? (typeof d.credential === 'string' 
 export function describe(r) {
   const d = r.detail || {};
   if (r.src === 'conversation') {
+    if (r.type === 'clear') return `cleared   ${r.channel}: the person cleared the chat`;
     if (r.type === 'pairing') return `pairing   ${r.channel}: ${r.event}${r.new_key ? ` (key ${r.old_key || '?'} -> ${r.new_key})` : ''}`;
     return `${r.direction === 'in' ? 'person' : 'agent '}    ${r.text}${r.attachments?.length ? ` [${r.attachments.length} attachment(s)]` : ''}`;
   }
