@@ -16,7 +16,7 @@ history [--dir <dir>] [--keys <keys.json>] [--json] verify | show <errand_id> | 
 `<dir>` defaults to `$OPA_HISTORY_DIR`, then the current directory. `keys.json` maps `broker` and `context` to public keys, PEM or JWK; default `<dir>/keys.json`.
 
 ```
-npm test   # 9 tests: tampering of each kind, keys, leaks, the CLI, and the fixture errand's real logs
+npm test   # 11 tests: tampering of each kind, keys, leaks, the CLI, a cleared chat, and the fixture errand's real logs
 ```
 
 ## What the logs do and don't protect against

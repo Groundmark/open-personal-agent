@@ -152,8 +152,13 @@
     es.onmessage = (e) => {
       const ev = JSON.parse(e.data);
       state.cursor = ev.id;   // where to pick up next time; after a server restart it sends everything, and this skips what's shown
-      // The chat was cleared (here or on another device): drop this device's copy; what comes after shows as usual.
-      if (ev.kind === 'clear') { state.msgs = []; state.cards = {}; save(); log.replaceChildren(); typing = null; return shown(); }
+      // The chat was cleared (here or on another device): drop this device's copy, except approval requests not
+      // answered here, so a waiting booking can still be approved. What comes after shows as usual.
+      if (ev.kind === 'clear') {
+        state.msgs = state.msgs.filter((m) => { const a = m.who === 'them' && APPROVE.exec(m.text); return a && !state.cards[a[1]]; });
+        state.cards = {}; save(); log.replaceChildren(); typing = null; state.msgs.forEach(render);
+        return shown();
+      }
       const key = ev.message_id || `${ev.client}|${ev.at}`;
       state.seen = (state.seen || []).slice(-300);
       if (state.seen.includes(key)) { save(); return shown(); }
@@ -234,7 +239,8 @@
     try { await api('/api/password', { password: $('new-pw').value }); $('new-pw').value = ''; $('pw-dialog').close(); add('them', '(Password saved. You can sign in with it on your computer.)'); }
     catch (err) { $('set-pw-status').textContent = err.message; }
   });
-  // Clear chat, for every device: tap once, then again within 4 seconds to confirm.
+  // Clear chat, for every device: tap once, then again within 4 seconds to confirm. The screen is cleared by the
+  // server's "clear" event, sent only once the agent has logged it; if it couldn't, the chat stays and says so.
   let armed = null;
   $('clear').addEventListener('click', async () => {
     const b = $('clear');

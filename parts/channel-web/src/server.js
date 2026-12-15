@@ -40,6 +40,7 @@ const CORE_TIMEOUT_MS = 15_000;
 const HERE_MS = 35_000;          // a page that said "here" this recently is taken as in view
 const ACK_WAIT_MS = 10_000;      // ...and gets this long to say it showed a message before a notification goes anyway
 const APPROVAL_TIMEOUT_MS = 30_000;
+const APPROVAL = /\n*Approve: \S+\s*$/;   // a message from the agent that ends in an approval link
 // A site's one-time code, as the Signal adapter reads one: letters, digits, spaces (any kind) and dashes, which strip
 // to 4 to 10 letters and digits with at least one digit. Narrower than contracts/channel.md (no digit needed there):
 // without it, "ok thanks" sent while a code is awaited would go to the site as the code.
@@ -157,7 +158,7 @@ export class WebChannel {
    * locks); if it doesn't, the notification goes anyway.
    */
   #notify(ev) {
-    const ask = /\n*Approve: \S+\s*$/.exec(ev.text);
+    const ask = APPROVAL.exec(ev.text);
     const body = (ask ? ev.text.slice(0, ask.index).split('\n\n').pop() : ev.text).trim().slice(0, 160) || 'Your agent needs you.';
     const msg = { title: ask ? 'Your agent needs your OK' : 'Your agent', body, url: '/' };
     const now = this.now();
@@ -366,14 +367,17 @@ export class WebChannel {
       return json(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/clear') {
-      // Clear the chat: the catch-up buffer is emptied and every device is told to drop its copy. The marker stays in
-      // the buffer, so a device that opens later drops its copy too. The core's own record is not touched.
-      this.recent = [];
-      this.#publish({ who: 'system', kind: 'clear', at: new Date(this.now()).toISOString() });
-      // The agent starts a fresh conversation too. If the core can't be told, the screen is still cleared.
+      // Clear the chat (contracts/channel.md). The core first: it logs the clear and the agent starts afresh. Only once
+      // it has said so is the chat cleared; if it can't be reached or says no, the chat stays as it was.
       const at = new Date(this.now()).toISOString();
       const r = await ask(this.cfg.core_socket, { op: 'channel.clear', id: ulid(), caller: `channel-${this.cfg.name}`, errand_id: null, ts: at, args: { channel: this.cfg.name, from: this.account } }, this.cfg.core_timeout_ms ?? CORE_TIMEOUT_MS).catch(() => ({ ok: false }));
-      return json(res, 200, { ok: true, agent: r.ok ? 'fresh' : 'unchanged' });
+      if (!r.ok) return json(res, 503, { ok: false, error: 'agent_unavailable', message: "your agent didn't answer, so nothing was cleared. Try again in a moment." });
+      // Every device is told to drop its copy, and a device that opens later too (the marker is in the catch-up). The
+      // agent's approval requests stay, ahead of the marker: each page keeps the ones it hasn't seen answered.
+      this.recent = this.recent.filter((ev) => ev.who === 'them' && APPROVAL.test(ev.text));
+      this.#publish({ who: 'system', kind: 'clear', at });
+      this.lastClear = this.recent.at(-1);
+      return json(res, 200, { ok: true });
     }
     if (req.method === 'POST' && path === '/api/password') {
       // Only the passkey can change the password, and a change signs out everyone else: someone who got in with
@@ -428,6 +432,8 @@ export class WebChannel {
       const [boot, n] = after.split('.');
       const since = boot === this.boot && Number.isInteger(Number(n)) ? Number(n) : 0;
       this.#prune();
+      // The last clear outlives the catch-up window, so a device away for longer still drops its old copy.
+      if (this.lastClear?.seq > since && !this.recent.includes(this.lastClear)) res.write(`id: ${this.lastClear.id}\ndata: ${JSON.stringify(this.lastClear)}\n\n`);
       for (const ev of this.recent) if (ev.seq > since) res.write(`id: ${ev.id}\ndata: ${JSON.stringify(ev)}\n\n`);
       this.streams.set(res, this.#signedIn(req));
       const ping = setInterval(() => res.write(': ping\n\n'), 25_000).unref();

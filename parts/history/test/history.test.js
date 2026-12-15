@@ -128,8 +128,10 @@ test('a cleared chat is a line of its own: it verifies and reads plainly', () =>
   const d = logs({ conversation: [
     { ts: t(1), errand_id: E1, type: 'message', direction: 'in', channel: 'web', message_id: 'm1', text: 'Hello', attachments: [] },
     { ts: t(2), errand_id: E1, type: 'clear', channel: 'web' },
+    { ts: t(3), errand_id: null, type: 'clear', channel: 'web' },   // cleared with no errand open
   ] });
   assert.equal(brk(d, 'conversation'), undefined);   // no break: the type is known
+  assert.ok(errands(d).every((e) => e.errand_id));   // and a clear with no errand isn't listed as one
   assert.deepEqual(show(d, E1).filter((r) => r.src === 'conversation').map(describe), ['person    Hello', 'cleared   web: the person cleared the chat']);
 });
 
