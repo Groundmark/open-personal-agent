@@ -9,7 +9,7 @@ import { createHash, createPublicKey, randomBytes, sign } from 'node:crypto';
 import { join } from 'node:path';
 import { ActionsLog, clip } from './actions-log.js';
 import { BINDING_OPS, BrokerError, GrantStore, MAX_CODE_WAIT_S, checkRequest, ulid } from './grants.js';
-import { DetailsStore } from './details.js';
+import { DetailsStore, scrub } from './details.js';
 import { canonicalize } from './jcs.js';
 import { loadOrCreateIdentity } from './identity.js';
 
@@ -18,8 +18,10 @@ const kidOf = (publicKey) => createHash('sha256').update(publicKey.export({ type
 const hostMatches = (host, domain) => host === domain || host.endsWith('.' + domain);
 const STORE_ERR = { not_found: 'credential_not_found', no_answer: 'store_no_answer', unavailable: 'store_unavailable' };
 
+/** The names of the details a request shares (the values, or only the names once the person removed them). */
+const shareNames = (s) => (Array.isArray(s) ? s : Object.keys(s));
 /** The exact request as the core may see it: which details are shared, never their values. */
-const forCore = (r) => (r.shares ? { ...r, shares: Object.keys(r.shares) } : r);
+const forCore = (r) => (r.shares ? { ...r, shares: shareNames(r.shares) } : r);
 
 export class Broker {
   /**
@@ -58,6 +60,12 @@ export class Broker {
         detail: approve ? { passkey_credential_id: evidence.passkey_credential_id ?? null, bound_hash: g.hash } : {} });
     } finally { this.onGrantEvent(g.grant_id, g.state, g.errand_id); }
     return g;
+  }
+
+  /** The person removed their details (approval page, with the passkey): from details.json and from every grant. */
+  forgetDetails() {
+    this.details.remove();
+    this.grants.forgetShares();
   }
 
   /**
@@ -226,6 +234,7 @@ export class Broker {
     const [{ server, tool, t }] = found;
     // A site that asks for the person's name and phone gets them in the request itself, so the passkey covers them.
     const shares = t.shareContact ? this.details.get() : null;
+    if (t.shareContact && !shares) throw new BrokerError('details_missing', 'This site needs your name and phone number. Add them under My details, then ask again.');
     let http = {};
     try { if (t.describe) http = t.describe(a.constraints ?? {}, shares); } catch (e) { throw new BrokerError('bad_request', e.message); }
     return { server, tool, ...http, ...(shares ? { shares } : {}) };
@@ -276,7 +285,7 @@ export class Broker {
         });
         this.log.append({ errand_id: g.errand_id, type: 'grant.requested', grant_id: g.grant_id,
           detail: { credential: g.credential, session: g.session, ops: g.ops, constraints: g.constraints, mode: g.mode, ttl_seconds: g.ttl_seconds, purpose: g.purpose,
-            ...(request ? { request: { ...request, ...(request.shares ? { shares: Object.keys(request.shares) } : {}) } } : {}) } });
+            ...(request ? { request: forCore(request) } : {}) } });
         const approve_url = this.approvals.url(g);
         return { grant_id: g.grant_id, state: 'pending', approve_url, summary: g.summary, ...(credential_ref ? { credential_ref } : {}), ...(request ? { request: forCore(request) } : {}) };
       },
@@ -312,6 +321,8 @@ export class Broker {
             if (r.server !== server || r.tool !== tool) throw new BrokerError('constraint_mismatch', `the grant is for ${r.server}/${r.tool}`);
             // A tool that became a relying party (or stopped being one) since the approval is not the approved call.
             if (Boolean(r.url) !== Boolean(t.describe)) throw new BrokerError('constraint_mismatch', 'the tool changed since the approval');
+            // The person removed their details since: only the names are left, so this can't be sent. Ask again.
+            if (Array.isArray(r.shares)) throw new BrokerError('constraint_mismatch', 'your details were removed since the approval; ask again');
             if (r.url) {
               let now = null; try { now = t.describe(args, r.shares ?? null); } catch {}
               if (!now || now.method !== r.method || now.url !== r.url || now.content_digest !== r.content_digest) throw new BrokerError('constraint_mismatch', 'the request differs from the one approved');
@@ -326,8 +337,12 @@ export class Broker {
           secret = (await this.store.get(srv.credential))?.secret ?? null;
           this.#still(req, { g, token }, t.op);
         } catch (e) { this.grants.release(g, token); throw e; }
+        // A site may echo the person's details back: the core gets [your name] / [your phone] instead (as saved only).
+        let saved = null; try { saved = this.details.get(); } catch {}
+        const clean = (x) => scrub(x, [g.request?.shares, saved]);
         let content;
         try { content = await t.run(args, secret, g.request?.shares ?? null); } catch (e) {
+          e.message = clean(e.message);
           // Refused here, before anything was sent (an argument that would replace a fixed query parameter).
           if (e.local) { this.grants.release(g, token); throw this.#refuse(req.errand_id, grant_id, new BrokerError('bad_request', e.message)); }
           // Only a definite refusal (the tool says nothing happened, e.g. HTTP 4xx) gives the grant back; anything
@@ -335,10 +350,10 @@ export class Broker {
           if (e.definite) this.grants.release(g, token); else if (g.mode === 'one_shot') { this.grants.use(g); await this.#endSessions(g); }
           // The relying party's own explanation (never a secret: it's what the site sent back), so the agent can act on it.
           this.log.append({ errand_id: req.errand_id ?? null, type: 'grant.used', grant_id, detail: { op: t.op, server, tool, status: e.definite ? 'refused' : 'unknown', reason: clip(e.message, 200) } });
-          throw new BrokerError('upstream_error', `${server}/${tool}: ${clip(e.message, 300)}`, e.upstream ? { upstream: e.upstream } : undefined);
+          throw new BrokerError('upstream_error', `${server}/${tool}: ${clip(e.message, 300)}`, e.upstream ? { upstream: clean(e.upstream) } : undefined);
         }
         await this.#use(g, { op: t.op, server, tool, status: 'ok' });
-        return { content };
+        return { content: clean(content) };
       },
 
       // Each of these takes its grant first (#take), checks it again just before the worker acts (#still), and gives a

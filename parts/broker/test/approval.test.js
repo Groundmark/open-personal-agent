@@ -28,11 +28,11 @@ function call(port, method, p, body, { host = HOST, origin = ORIGIN } = {}) {
   });
 }
 
-async function setup() {
+async function setup(extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opa-approval-'));
   const approval = new PasskeyApproval({ stateDir: dir, origins: [ORIGIN], rpId: 'example.test', port: 0 });
   const events = [];
-  const broker = new Broker({ stateDir: dir, store, approvals: approval, onGrantEvent: (id, s) => events.push(s) });
+  const broker = new Broker({ stateDir: dir, store, approvals: approval, onGrantEvent: (id, s) => events.push(s), ...extra });
   await approval.open(broker);
   const ask = (constraints = BOOK) => broker.handlers()['grant.request']({ credential: 'fake-table', ops: ['book'], constraints, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book the table' }, { errand_id: null });
   return { dir, approval, broker, events, ask, port: approval.port };
@@ -260,5 +260,44 @@ test('my details: set, shown and removed only with the passkey; the public sees 
     const admin = fs.readFileSync(path.join(s.dir, 'admin.jsonl'), 'utf8');
     assert.match(admin, /"type":"details.changed"/);
     assert.doesNotMatch(admin, /Joe Example|555/);   // the log says what changed, not the values
+  } finally { await s.approval.close(); }
+});
+
+test('my details in a booking: shown only while it waits; Remove takes them out of every grant', async () => {
+  const { webServices } = await import('../src/groundmark-http.js');
+  const { generateKeyPairSync } = await import('node:crypto');
+  const sent = [];
+  const fetchImpl = async (url, o) => { sent.push(o.body); return { status: 201, ok: true, headers: { get: () => null }, json: async () => ({ confirmation: 'CV-1' }) }; };
+  const mcp = webServices({ table: { credential: 'fake-table', base_url: 'https://table.example', tools: {
+    book_table: { op: 'book', method: 'POST', path: '/api/bookings', share_contact: true } } } }, { key: generateKeyPairSync('ed25519').privateKey, keyid: 'k', fetchImpl });
+  const s = await setup({ mcp });
+  try {
+    const auth = new SoftAuthenticator();
+    await enroll(s, auth);
+    s.broker.details.set({ name: 'Joe Example', phone: '+1 555 010 1234' });
+    const shares = async (id) => (await call(s.port, 'GET', `/approve/${id}/details`)).body.facts.find(([k]) => k === 'Shares')[1];
+    // Pending: the person sees exactly what goes.
+    const used = await s.ask();
+    assert.equal(await shares(used.grant_id), 'Your name: Joe Example, phone: +1 555 010 1234');
+    assert.match((await call(s.port, 'GET', `/approve/${used.grant_id}`)).body, /Joe Example/);
+    // Decided: an old link shows which details, never the values.
+    assert.equal((await approveWith(s, auth, used.grant_id)).status, 200);
+    assert.equal(await shares(used.grant_id), 'Your name and phone number');
+    assert.doesNotMatch(JSON.stringify((await call(s.port, 'GET', `/approve/${used.grant_id}/details`)).body), /Joe Example|555/);
+    assert.doesNotMatch((await call(s.port, 'GET', `/approve/${used.grant_id}`)).body, /Joe Example|555/);
+    const waiting = await s.ask();
+    // Remove (with the passkey): gone from details.json and from every grant, the approved-not-used one included.
+    const o = (await call(s.port, 'POST', '/approve/details/options', { remove: true })).body;
+    assert.equal((await call(s.port, 'POST', '/approve/details', { ask: o.ask, response: await auth.assert(o, ORIGIN) })).status, 200);
+    assert.doesNotMatch(fs.readFileSync(path.join(s.dir, 'grants.json'), 'utf8'), /Joe Example|555/);
+    assert.equal(await shares(waiting.grant_id), 'Your name and phone number');
+    assert.match(fs.readFileSync(path.join(s.dir, 'admin.jsonl'), 'utf8'), /"fields":\[\],"passkey_credential_id":"[^"]+"}.*"type":"details.changed"/);
+    // The grant that still had them to send can't be used now: nothing is sent, and the core asks again.
+    await assert.rejects(s.broker.handlers()['mcp.call']({ grant_id: used.grant_id, server: 'table', tool: 'book_table', arguments: BOOK }, { errand_id: null }), { code: 'constraint_mismatch' });
+    assert.deepEqual(sent, []);
+    // The pending one can still be decided (its fingerprint now matches what the page shows), but not used either.
+    assert.equal((await approveWith(s, auth, waiting.grant_id)).status, 200);
+    await assert.rejects(s.broker.handlers()['mcp.call']({ grant_id: waiting.grant_id, server: 'table', tool: 'book_table', arguments: BOOK }, { errand_id: null }), { code: 'constraint_mismatch' });
+    assert.deepEqual(sent, []);
   } finally { await s.approval.close(); }
 });

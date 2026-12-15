@@ -689,22 +689,56 @@ test('my details: a booking at a site that asks carries them in the approved req
   const svc = { approval: 'none', label: 't', async get(ref) { return ref === 'table.example' ? { record: { ref, kind: 'service' }, secret: null } : null; } };
   const { b, h, dir } = mk(tmp(), { store: svc, mcp: webServices(cfg, { key, keyid: 'agent.example#k1', fetchImpl }) });
   const ask = () => h['grant.request']({ credential: 'table.example', ops: ['book'], constraints: BOOK, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book' }, env('grant.request', {}));
-  // No details saved: nothing extra is sent.
-  const plain = await ask();
-  assert.doesNotMatch(plain.summary, /sharing/);
+  // No details saved: refused, with a plain message for the person. A damaged file says so plainly too.
+  await assert.rejects(ask(), { code: 'details_missing', message: /Add them under My details/ });
+  fs.writeFileSync(path.join(dir, 'details.json'), '{"name": "Jo');
+  await assert.rejects(ask(), { code: 'details_missing', message: /can't be read/ });
   b.details.set({ name: 'Joe Example', phone: '+1 555 010 1234' });
   const g = await ask();
   assert.match(g.summary, /, sharing your name and phone number\.$/);
   assert.deepEqual(g.request.shares, ['name', 'phone']);   // what the core gets: which, not the values
   assert.doesNotMatch(JSON.stringify(g), /Joe Example|555/);
   assert.doesNotMatch(JSON.stringify(await h['grant.status']({ grant_id: g.grant_id }, env('grant.status', {}))), /Joe Example|555/);
-  assert.notEqual(g.request.content_digest, plain.request.content_digest);   // the passkey covers the details too
+  const plain = webServices(cfg, { key, keyid: 'k', fetchImpl }).table.tools.book_table.describe(BOOK, null);
+  assert.notEqual(g.request.content_digest, plain.content_digest);   // the passkey covers the details too
   const { facts } = await import('../approval/server.js');
   assert.deepEqual(facts(b.grants.get(g.grant_id)).find(([k]) => k === 'Shares'), ['Shares', 'Your name: Joe Example, phone: +1 555 010 1234']);
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'actions.jsonl'), 'utf8'), /Joe Example|555/);   // the log names the fields only
   b.decide(g.grant_id, true);
+  // Decided: the page and the card show which details, not the values.
+  assert.deepEqual(facts(b.grants.get(g.grant_id)).find(([k]) => k === 'Shares'), ['Shares', 'Your name and phone number']);
   // The details change after the approval: what's sent is still what was approved.
   b.details.set({ name: 'Someone Else' });
   await h['mcp.call']({ grant_id: g.grant_id, server: 'table', tool: 'book_table', arguments: BOOK }, env('mcp.call', {}));
   assert.deepEqual(sent, [{ ...BOOK, contact: { name: 'Joe Example', phone: '+1 555 010 1234' } }]);
+});
+
+test('my details: a site that echoes them back has them replaced before the core sees its reply or error', async () => {
+  const { webServices } = await import('../src/groundmark-http.js');
+  const { generateKeyPairSync } = await import('node:crypto');
+  const key = generateKeyPairSync('ed25519').privateKey;
+  let reply = { status: 201, json: { confirmation: 'CV-1', guest: 'Joe Example', call: '+1 555 010 1234', note: ['Thanks, Joe Example!'] } };
+  const fetchImpl = async () => ({ status: reply.status, ok: reply.status < 300, headers: { get: () => null }, json: async () => reply.json });
+  const cfg = { table: { credential: 'table.example', base_url: 'https://table.example', tools: {
+    book_table: { op: 'book', method: 'POST', path: '/api/bookings', share_contact: true } } } };
+  const svc = { approval: 'none', label: 't', async get(ref) { return ref === 'table.example' ? { record: { ref, kind: 'service' }, secret: null } : null; } };
+  const { b, h, dir } = mk(tmp(), { store: svc, mcp: webServices(cfg, { key, keyid: 'agent.example#k1', fetchImpl }) });
+  b.details.set({ name: 'Joe Example', phone: '+1 555 010 1234' });
+  const book = async () => {
+    const g = await h['grant.request']({ credential: 'table.example', ops: ['book'], constraints: BOOK, mode: 'one_shot', ttl_seconds: 600, purpose: 'Book' }, env('grant.request', {}));
+    b.decide(g.grant_id, true);
+    return h['mcp.call']({ grant_id: g.grant_id, server: 'table', tool: 'book_table', arguments: BOOK }, env('mcp.call', {}));
+  };
+  const r = await book();
+  assert.deepEqual({ ...r.content, groundmark: undefined }, { confirmation: 'CV-1', guest: '[your name]', call: '[your phone]', note: ['Thanks, [your name]!'], groundmark: undefined });
+  // A refusal that names them: the error and the log get the placeholders too.
+  reply = { status: 409, json: { error: 'taken', message: 'Joe Example already has a table at 19:00 (+1 555 010 1234)' } };
+  const e = await book().catch((x) => x);
+  assert.equal(e.code, 'upstream_error');
+  assert.match(e.message, /\[your name\] already has a table at 19:00 \(\[your phone\]\)/);
+  assert.equal(e.detail.upstream.message, '[your name] already has a table at 19:00 ([your phone])');
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'actions.jsonl'), 'utf8'), /Joe Example|555 010/);
+  // Only as saved: another spelling of the number gets through (a known limit, README).
+  reply = { status: 201, json: { call: '+15550101234' } };
+  assert.equal((await book()).content.call, '+15550101234');
 });

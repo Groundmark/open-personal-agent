@@ -114,7 +114,10 @@ export class PasskeyApproval {
     }
     if (req.method === 'GET' && path === '/') return html(res, 200, page('Approvals', '<h1>Approvals</h1><p>Open the link your agent sent you to see what it is asking for.</p>'));
     // The person's details: set, removed or shown only with the passkey; whether any are saved is all that's public.
-    if (path === '/approve/details' && req.method === 'GET') { const d = this.#broker.details.get(); return send(res, 200, { ok: true, saved: d ? Object.keys(d) : [] }); }
+    if (path === '/approve/details' && req.method === 'GET') {
+      let d; try { d = this.#broker.details.get(); } catch (e) { return send(res, 500, { ok: false, error: e.code, message: e.message }); }
+      return send(res, 200, { ok: true, saved: d ? Object.keys(d) : [] });
+    }
     if (path === '/approve/details/options' && req.method === 'POST') return this.#detailsOptions(req, res);
     if (path === '/approve/details' && req.method === 'POST') return this.#detailsDo(req, res, origin);
     // A short link (/a/<code>) is the same page as the long one (/approve/<grant_id>).
@@ -241,8 +244,9 @@ export class PasskeyApproval {
     if (!v.verified || v.authenticationInfo.userVerified !== true) return send(res, 403, { ok: false, error: 'assertion_refused' });
     this.#passkeys.setCounter(reg.credentialId, v.authenticationInfo.newCounter);
     const store = this.#broker.details;
-    if (ask.what.show) return send(res, 200, { ok: true, details: store.get() });
-    if (ask.what.remove) store.remove(); else store.set(ask.what.set);
+    if (ask.what.show) { try { return send(res, 200, { ok: true, details: store.get() }); } catch (e) { return send(res, 500, { ok: false, error: e.code, message: e.message }); } }
+    // Remove takes them out of every grant that holds them too (broker.forgetDetails).
+    if (ask.what.remove) this.#broker.forgetDetails(); else store.set(ask.what.set);
     this.adminLog?.append('details.changed', { fields: ask.what.remove ? [] : Object.keys(ask.what.set), passkey_credential_id: reg.credentialId });
     return send(res, 200, { ok: true, saved: ask.what.remove ? [] : Object.keys(ask.what.set) });
   }
@@ -364,10 +368,16 @@ export function constraintRows(c) {
   return rows;
 }
 
-/** The person's details a booking sends (in the request itself, so the passkey covers them). */
+/**
+ * The person's details a booking sends (in the request itself, so the passkey covers them). The values only while it
+ * waits for the person; once decided (or the details were removed), which ones, so an old link doesn't show them.
+ */
 function shareRow(g) {
   const d = g.request?.shares;
-  return d ? ['Shares', `Your name: ${d.name}${d.phone ? `, phone: ${d.phone}` : ''}`] : null;
+  if (!d) return null;
+  if (g.state === 'pending' && !Array.isArray(d)) return ['Shares', `Your name: ${d.name}${d.phone ? `, phone: ${d.phone}` : ''}`];
+  const names = Array.isArray(d) ? d : Object.keys(d);
+  return ['Shares', `Your ${names.includes('phone') ? 'name and phone number' : 'name'}`];
 }
 
 /** The call a binding grant allows: the HTTP request for a relying party, or the MCP server and tool. */

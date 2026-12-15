@@ -18,18 +18,19 @@ const SCRIPT = [
   { when: '"booked":"unknown"', text: "I couldn't confirm whether the booking went through." },
   { when: '"error":"interrupted"', tool_calls: [{ name: 'complete_booking', arguments: {} }] },
   { when: 'declined', text: 'OK, I won\'t book it.' },
+  { when: '"error":"details_missing"', text: 'I can book it once you have.' },
   { when: '*', text: 'Sorry?' },
 ];
 const until = async (f, ms = 3000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 10)); } };
 
-async function world({ approve = true } = {}) {
+async function world({ approve = true, broker = null } = {}) {
   const { startAll } = await import(fixtures + 'errand/run.js');
   const { startRouter } = await import(fixtures + 'router/router.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opa-core-'));
   const env = await startAll(dir);
   env.broker.autoApprove = approve;
   const router = await startRouter({ script: SCRIPT });
-  const core = new Core({ stateDir: dir, routerUrl: router.url, brokerSocket: env.sock('broker-core'), channels: { terminal: env.sock('channel') },
+  const core = new Core({ stateDir: dir, routerUrl: router.url, brokerSocket: broker ?? env.sock('broker-core'), channels: { terminal: env.sock('channel') },
     services: { 'casa-verde': { name: 'Casa Verde', credential: 'fake-mcp', server: 'fake-reservations', book_tool: 'book_table' } }, timezone: 'Europe/London' });
   // The core takes over the core socket the fixtures opened.
   let srv = await serve(env.sock('core'), core.handlers());
@@ -192,4 +193,17 @@ test("one errand's checkpoint never writes another errand's unfinished step", { 
     assert.equal(onDisk.grants[id].state, 'pending');                       // A's last checkpoint, not its half-done step
     assert.ok(!onDisk.transcript.some((m) => Array.isArray(m.content) && m.content.some((p) => p.call_id === 'mid')));
   } finally { await w.stop(); }
+});
+
+test('a site that needs the person\'s name and phone, none saved: the core tells them to add them under My details', { skip: !ready && 'run npm ci in fixtures/' }, async () => {
+  // A broker that refuses as the real one does with no details saved (details_missing).
+  const sock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'opa-stub-')), 'b.sock');
+  const stub = await serve(sock, { 'grant.request': async () => { throw Object.assign(new Error('This site needs your name and phone number.'), { code: 'details_missing' }); } });
+  const w = await world({ broker: sock });
+  try {
+    await w.env.channel.inbound('Book a table for 2 at Casa Verde on 2026-12-04 at 19:00, please.');
+    await until(() => w.env.channel.outbox.some((m) => m.text.startsWith('I can book it once you have.')));
+    const text = w.env.channel.outbox.find((m) => m.text.startsWith('I can book it once you have.')).text;
+    assert.equal(text, 'I can book it once you have.\n\nTo book at Casa Verde I need your name and phone number. Add them under My details, then ask me again.');
+  } finally { stub.close(); await w.stop(); }
 });

@@ -71,7 +71,10 @@ const STATE_ERR = { pending: 'grant_not_approved', denied: 'grant_denied', expir
 export class GrantStore {
   #path; #grants = new Map(); #now;
 
-  /** path: grants.json in the broker's state directory (no secrets in it). now(): ms clock, for tests. */
+  /**
+   * path: grants.json in the broker's state directory (0600; no secrets, but a grant for a site that asks holds the
+   * person's name and phone until they remove them: forgetShares). now(): ms clock, for tests.
+   */
   constructor(path, { now = Date.now } = {}) {
     this.#path = path;
     this.#now = now;
@@ -162,6 +165,24 @@ export class GrantStore {
   bind(g, ref) {
     if (g.credential_ref && g.credential_ref !== ref) throw new BrokerError('constraint_mismatch', 'the store returned a different login than this grant is bound to');
     if (!g.credential_ref) { g.credential_ref = ref; this.#save(); }
+  }
+
+  /**
+   * Takes the person's details out of every grant that holds them (they removed them): only the field names stay.
+   * Such a grant can't be used after that (the broker refuses it with constraint_mismatch). A pending one gets a new
+   * fingerprint, since what the page shows (and the passkey would sign) changed.
+   */
+  forgetShares() {
+    let n = 0;
+    for (const g of this.#grants.values()) {
+      const s = g.request?.shares;
+      if (!s || Array.isArray(s)) continue;
+      g.request = { ...g.request, shares: Object.keys(s) };
+      if (g.state === 'pending') g.hash = approvalChallenge(createBody(g));
+      n++;
+    }
+    if (n) this.#save();
+    return n;
   }
 
   revoke(id) {

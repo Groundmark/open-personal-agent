@@ -358,7 +358,13 @@ How bookings work: when the person wants a table and you know the place, date, t
       const s = this.services[a.service];
       if (!s) return { error: 'unknown_service', message: `known: ${Object.keys(this.services).join(', ')}` };
       const constraints = { venue: s.name, date: a.date, time: a.time, party_size: a.party_size, ...(a.notes ? { notes: a.notes } : {}) };
-      const g = await this.#broker(e, 'grant.request', { credential: s.credential, ops: ['book'], constraints, mode: 'one_shot', ttl_seconds: 1800, purpose: `Book a table at ${s.name}` });
+      let g;
+      try { g = await this.#broker(e, 'grant.request', { credential: s.credential, ops: ['book'], constraints, mode: 'one_shot', ttl_seconds: 1800, purpose: `Book a table at ${s.name}` }); } catch (err) {
+        if (err.code !== 'details_missing') throw err;
+        // The site needs the person's name and phone and the broker has none: the person is told in the core's words.
+        (e.asks ??= []).push(`To book at ${s.name} I need your name and phone number. Add them under My details, then ask me again.`);
+        return { error: 'details_missing', note: 'The person has been told to add their name and phone under My details. Say in one short sentence that you can book once they have; don\'t ask for the details yourself.' };
+      }
       e.grants[g.grant_id] = { kind: 'book', state: 'pending', service: a.service, constraints, summary: g.summary };
       (e.asks ??= []).push(`${g.summary}\nApprove: ${g.approve_url}`);
       return { status: 'waiting_for_approval', summary: g.summary, note: 'The approval request goes to the person with your reply. Say in one short sentence that it needs their approval; don\'t repeat the details.' };

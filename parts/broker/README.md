@@ -27,9 +27,10 @@ The credential broker: it holds the person's secrets and acts on them under gran
 
 **Known limits:**
 - If the action log can't be written (a full disk, say) after a binding act went through, the core is told the call failed, though the act happened. Planned: answer with an unknown outcome instead, which the core already reports as "couldn't confirm".
+- The person's details are scrubbed from a site's reply (and errors) only as saved: a site that echoes them in another form (the phone number spaced differently, say) can still put them in front of the core and the model.
 
-**My details** (our addition, proposed for contracts 0.5): the person's name and phone (`src/details.js`, `details.json`, mode 0600), set, shown or removed from the chat with the passkey (`/approve/details`; each change logged in `admin.jsonl` without the values). A relying-party tool marked `"share_contact": true` gets them as `contact` in the body of the exact request the grant fixes, so the passkey approves them and the approval page shows them ("Shares"). The core gets only which fields are shared, never the values; the summary says "sharing your name and phone number".
+**My details** (our addition, proposed for contracts 0.5): the person's name and phone (`src/details.js`, `details.json`, mode 0600), set, shown or removed from the chat with the passkey (`/approve/details`; each change logged in `admin.jsonl` without the values). A relying-party tool marked `"share_contact": true` gets them as `contact` in the body of the exact request the grant fixes, so the passkey approves them and the approval page shows them ("Shares"). The core gets only which fields are shared, never the values; the summary says "sharing your name and phone number". The approval page (and its details endpoint) shows the values only while the request is pending, then the field names. Remove also takes the values out of every grant in `grants.json` (an unused one then can't be used: `constraint_mismatch`). A site's reply or error has the saved values replaced with `[your name]` / `[your phone]` before the core sees it. With none saved, `grant.request` for such a tool is refused with `details_missing`.
 
 ```
-npm test   # 72 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
+npm test   # 74 tests: the Bitwarden store against a fake bw, the approval flow with a software passkey, the broker core, plus canonical JSON, identity, credential stores, atomic writes
 ```
