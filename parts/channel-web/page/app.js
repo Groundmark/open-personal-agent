@@ -29,8 +29,10 @@
   async function passkey(o, hints) {
     const cred = await navigator.credentials.get({ publicKey: {
       challenge: b64u.dec(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification || 'required', ...(hints ? { hints } : {}),
-      // For "Approve with my phone", say the passkey is reached through a phone (hybrid), so the browser offers the QR code.
-      allowCredentials: (o.allowCredentials || []).map((c) => ({ type: 'public-key', id: b64u.dec(c.id), transports: hints?.includes('hybrid') ? ['hybrid'] : c.transports })),
+      // For "Approve with my phone", add hybrid to each passkey's own transports (not instead of them), so the browser can
+      // offer the QR code and a passkey on this computer or a security key still works. No transports means any already.
+      allowCredentials: (o.allowCredentials || []).map((c) => ({ type: 'public-key', id: b64u.dec(c.id),
+        transports: hints?.includes('hybrid') && c.transports?.length ? [...new Set([...c.transports, 'hybrid'])] : c.transports })),
     } });
     const r = cred.response;
     return { id: cred.id, rawId: b64u.enc(cred.rawId), type: 'public-key', clientExtensionResults: {}, authenticatorAttachment: cred.authenticatorAttachment || undefined,
@@ -60,7 +62,9 @@
     const no = Object.assign(document.createElement('button'), { type: 'button', className: 'decline', textContent: 'Decline' });
     const phone = Object.assign(document.createElement('button'), { type: 'button', className: 'link phone', textContent: 'Approve with my phone' });
     const status = document.createElement('p'); status.className = 'done'; status.setAttribute('role', 'status');
-    phone.hidden = matchMedia('(pointer: coarse)').matches;   // on the phone itself, Approve already uses it
+    // Hidden on a phone itself, where Approve already uses it: a touch screen whose short side is under 600px. Phones are
+    // about 320-480 wide, any way up; an iPad is 744 or more, so it keeps the button (its passkey may be on a phone).
+    phone.hidden = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600;
     row.append(yes, no, phone); el.append(row, status);
     yes.disabled = no.disabled = phone.disabled = true;
     api(`${grant}/details`).then((d) => {
@@ -70,14 +74,16 @@
       else yes.disabled = no.disabled = phone.disabled = false;
     }).catch(() => { p.textContent = 'Couldn\'t load this request.'; });
     const finish = (said) => { state.cards[grant] = said; save(); row.remove(); status.textContent = said; };
-    const fail = (e) => {
+    const fail = (e, hints) => {
       if (e.status === 410) return finish(/approved|consumed/.test(e.message) ? 'Already approved' : 'No longer waiting');
-      status.textContent = e.name === 'NotAllowedError' ? 'Cancelled. Tap Approve to try again.' : `Not done: ${e.message}`;
+      // On the phone path the usual failure is Bluetooth being off, which the browser reports just like a cancel.
+      status.textContent = e.name !== 'NotAllowedError' ? `Not done: ${e.message}`
+        : hints ? 'Couldn\'t reach your phone. Is Bluetooth on? Tap to try again.' : 'Cancelled. Tap Approve to try again.';
       yes.disabled = no.disabled = phone.disabled = false;
     };
     const approve = async (hints) => {
       yes.disabled = no.disabled = phone.disabled = true; status.textContent = hints ? 'Scan the code with your phone…' : 'Waiting for your passkey…';
-      try { await api(grant, await passkey(await api(`${grant}/options`), hints)); finish('Approved ✓'); setTyping(true); } catch (e) { fail(e); }
+      try { await api(grant, await passkey(await api(`${grant}/options`), hints)); finish('Approved ✓'); setTyping(true); } catch (e) { fail(e, hints); }
     };
     yes.addEventListener('click', () => approve());
     phone.addEventListener('click', () => approve(['hybrid']));
