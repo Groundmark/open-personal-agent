@@ -25,10 +25,12 @@
   }
 
   /** Runs the passkey for options as @simplewebauthn/server makes them; returns the JSON it expects back. */
-  async function passkey(o) {
+  // hints: ['hybrid'] asks the browser to offer a phone (QR code) first, rather than a passkey on this device.
+  async function passkey(o, hints) {
     const cred = await navigator.credentials.get({ publicKey: {
-      challenge: b64u.dec(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification || 'required',
-      allowCredentials: (o.allowCredentials || []).map((c) => ({ type: 'public-key', id: b64u.dec(c.id), transports: c.transports })),
+      challenge: b64u.dec(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification || 'required', ...(hints ? { hints } : {}),
+      // For "Approve with my phone", say the passkey is reached through a phone (hybrid), so the browser offers the QR code.
+      allowCredentials: (o.allowCredentials || []).map((c) => ({ type: 'public-key', id: b64u.dec(c.id), transports: hints?.includes('hybrid') ? ['hybrid'] : c.transports })),
     } });
     const r = cred.response;
     return { id: cred.id, rawId: b64u.enc(cred.rawId), type: 'public-key', clientExtensionResults: {}, authenticatorAttachment: cred.authenticatorAttachment || undefined,
@@ -56,27 +58,31 @@
     const row = document.createElement('div'); row.className = 'row';
     const yes = Object.assign(document.createElement('button'), { type: 'button', className: 'approve', textContent: 'Approve' });
     const no = Object.assign(document.createElement('button'), { type: 'button', className: 'decline', textContent: 'Decline' });
+    const phone = Object.assign(document.createElement('button'), { type: 'button', className: 'link phone', textContent: 'Approve with my phone' });
     const status = document.createElement('p'); status.className = 'done'; status.setAttribute('role', 'status');
-    row.append(yes, no); el.append(row, status);
-    yes.disabled = no.disabled = true;
+    phone.hidden = matchMedia('(pointer: coarse)').matches;   // on the phone itself, Approve already uses it
+    row.append(yes, no, phone); el.append(row, status);
+    yes.disabled = no.disabled = phone.disabled = true;
     api(`${grant}/details`).then((d) => {
       p.textContent = d.summary;
       for (const [k, v] of d.facts) { const dt = document.createElement('dt'); dt.textContent = k; const dd = document.createElement('dd'); dd.textContent = v; dl.append(dt, dd); }
       if (d.state !== 'pending') finish(d.state === 'approved' || d.state === 'consumed' ? 'Already approved' : 'No longer waiting');
-      else yes.disabled = no.disabled = false;
+      else yes.disabled = no.disabled = phone.disabled = false;
     }).catch(() => { p.textContent = 'Couldn\'t load this request.'; });
     const finish = (said) => { state.cards[grant] = said; save(); row.remove(); status.textContent = said; };
     const fail = (e) => {
       if (e.status === 410) return finish(/approved|consumed/.test(e.message) ? 'Already approved' : 'No longer waiting');
       status.textContent = e.name === 'NotAllowedError' ? 'Cancelled. Tap Approve to try again.' : `Not done: ${e.message}`;
-      yes.disabled = no.disabled = false;
+      yes.disabled = no.disabled = phone.disabled = false;
     };
-    yes.addEventListener('click', async () => {
-      yes.disabled = no.disabled = true; status.textContent = 'Waiting for your passkey…';
-      try { await api(grant, await passkey(await api(`${grant}/options`))); finish('Approved ✓'); setTyping(true); } catch (e) { fail(e); }
-    });
+    const approve = async (hints) => {
+      yes.disabled = no.disabled = phone.disabled = true; status.textContent = hints ? 'Scan the code with your phone…' : 'Waiting for your passkey…';
+      try { await api(grant, await passkey(await api(`${grant}/options`), hints)); finish('Approved ✓'); setTyping(true); } catch (e) { fail(e); }
+    };
+    yes.addEventListener('click', () => approve());
+    phone.addEventListener('click', () => approve(['hybrid']));
     no.addEventListener('click', async () => {
-      yes.disabled = no.disabled = true;
+      yes.disabled = no.disabled = phone.disabled = true;
       try { await api(`${grant}/decline`, {}); finish('Declined'); setTyping(true); } catch (e) { fail(e); }
     });
     return el;
