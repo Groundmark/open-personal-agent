@@ -158,6 +158,25 @@
         "channel_unavailable",
         "attachment_too_large"
       ]
+    },
+    "channel.clear.args": {
+      "description": "0.5: adapter -> core, when the person clears the chat.",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel",
+        "from"
+      ]
+    },
+    "channel.clear.result": {
+      "type": "object"
     }
   }
 }

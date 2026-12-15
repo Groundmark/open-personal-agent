@@ -1,5 +1,49 @@
 # Contracts changelog
 
+## 0.5-draft, 2026-12-15
+
+From three features shown in the 3 Dec demo and agreed with Elliot (#18, #19, #20), a broker fix (#17), and Elliot's reviews of them on 15 Dec. This edit covers only what those pull requests need. The other 0.5 sections being drafted (research, context and memory, standing jobs) come in their own edit.
+
+### Broker
+
+- **Sites the person always allows** (new section, #18). `broker.json` can list relying parties the agent may always look at: `"always_allowed": { "<credential>": ["search"] }`. A standing `search` grant on a listed one is approved at once, with no passkey: `grant.request` answers `state: "approved"`, `approve_url: null` and `expires_at`, and the action log records `grant.approved` with `by: "settings"`.
+  - Only `search`, and only a service with no secret behind it. The broker refuses to start otherwise. (The second rule is from the review: listing a real account login would have handed its secret to a search tool with no passkey.)
+  - The 7-day cap still applies, every call is still logged, and browser sessions under such a grant are read-only (from the review: no passkey stood in front of them).
+- **The person's details** (new section, #20). The broker keeps the person's name and phone. Setting, showing or removing them takes the passkey and is logged in `admin.jsonl` without the values. A binding relying-party tool marked `share_contact` gets them in the body of its exact request, so the passkey covers them, and the exact request lists them by name in `shares`. The core sees names only. From the review:
+  - the approval page shows the values only while the request is pending;
+  - Remove also removes the values from past grants;
+  - the broker scrubs saved values from the site's reply before the core sees it (values echoed in another form are a known limit);
+  - with nothing saved, such a `grant.request` is refused with `details_missing` (new error).
+- **Log: a one-shot act that went through is reported as done even if its `grant.used` line can't be written** (#17). The act happened, so reporting failure could lead the person to book twice, and "couldn't confirm" would be wrong when the outcome is known. The failure goes to the broker's journal. From the review: standing grants don't get this exception, so a read or login under one fails as before when its line can't be written.
+
+### Core
+
+- **`channel.clear { channel, from }`** (new, #19): the person cleared the chat. The core logs a `clear` line before it answers. The next message starts a new errand, unless the errand is still waiting on an approval or owes the person a reply.
+- `search_*` goes ahead at once when `grant.request` comes back approved. `request_booking` tells the person to add their details on `details_missing`.
+
+### Channel
+
+- **Clearing the chat** (new section, #19), for adapters that own the screen (the web chat). The adapter clears only after the core has logged the clear, and tells the person if it couldn't. Pending approvals stay on screen (from the review: a clear used to drop the Approve card, so the booking quietly expired).
+
+### History
+
+- `conversation.jsonl` gains `type: "clear"`.
+- `grant.approved` may carry `by: "settings"` with `passkey_credential_id: null`.
+- `grant.requested` lists shared details by field name only.
+- **`admin.jsonl` is described** (it existed since 0.4 for passkey registrations): its line format, `passkey.register` and the new `details.changed`.
+
+### Schemas
+
+- `broker.schema.json`: `grant.request.result` may be `approved` (with `approve_url: null` and `expires_at`); `exact_request.shares`; error `details_missing`.
+- `channel.schema.json`: `channel.clear.args` and `.result`.
+- `history.schema.json`: conversation line type `clear`; new `admin_line`.
+
+### Still open
+
+- A weekly renewal of the always-allowed list by the person (Elliot's research section).
+- `history verify` doesn't read `admin.jsonl` yet.
+- Everything still open from 0.4.
+
 ## 0.4-draft, 2026-11-24
 
 From building every part except the browser worker and context gateway against 0.3, and running the agent end to end: a booking at a demo restaurant that verifies the agent's Groundmark signature, approved with a passkey from a phone.

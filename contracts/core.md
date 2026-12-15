@@ -1,12 +1,22 @@
 # Core contract (the loop)
 
-**0.3-draft.** The agent itself: read the message, think, call the other parts, reply. It knows the other parts only through their contracts. **The target size is a few hundred lines.** If it grows past about 1,000, stop and ask why.
+**0.5-draft.** The agent itself: read the message, think, call the other parts, reply. It knows the other parts only through their contracts. **The target size is a few hundred lines.** If it grows past about 1,000, stop and ask why.
 
 ## What the core serves
 
 The core listens on one socket for `channel.inbound` ([channel.md](channel.md)) and for `grant.event` notifications from the broker:
 
 `grant.event` args `{ grant_id, state }`, sent when a grant is approved, denied or expires, so the core can carry on without polling.
+
+### `channel.clear`
+
+Added in 0.5. A channel adapter calls it when the person clears the chat (the web chat's Clear button).
+
+args `{ channel, from }` → result `{}`
+
+- **The clear is logged before the core answers:** a `clear` line in `conversation.jsonl` ([history.md](history.md#conversationjsonl)), with the open errand's id, or `null` when none is open. If the core can't write it, it answers with an error, and the adapter leaves the chat as it was.
+- **The next message starts a new errand,** so the agent no longer reads the old conversation, as it would after the idle time.
+- **Unless the errand is still waiting on something:** an approval the person hasn't given yet, or a reply it owes them. Then it carries on until that's done, so a clear never drops a booking halfway. A message that arrives while a turn is still running joins that turn's errand.
 
 ## The loop
 
@@ -21,11 +31,11 @@ The core listens on one socket for `channel.inbound` ([channel.md](channel.md)) 
 | Tool | Maps to |
 |---|---|
 | `read_*` | `browser.open` (read-only) / `browser.extract` / `mcp.call` under a standing `read` grant: the person's own orders, subscriptions, bookings |
-| `search_*`, `browse_*` | `mcp.call` / `browser.*` under a standing grant |
+| `search_*`, `browse_*` | `mcp.call` / `browser.*` under a standing grant. If `grant.request` comes back approved (a site the person always allows), it searches at once and sends no link |
 | `ask_to_sign_in` | sends the person "please sign in to <site> on <device>", then `browser.await_login` |
 | `sign_in_with_saved_login` | `grant.request` with `credential: { domain }` and `ops: ["login"]`, then `browser.fill_login`. Sets `operator_present` from what the person said. On `credential_ambiguous` it asks which account |
 | `enter_code` | `browser.fill_code`, `source: "store_totp"` if the login has a TOTP, else `"person"`, after telling the person "reply with just the code <site> sent you". The model sees only `{ filled: true }` or the error |
-| `request_booking`, `request_order_change` | `grant.request` with `mode: one_shot`, `ops: ["book"]` and exact constraints, then sends the person the approval link with the option restated |
+| `request_booking`, `request_order_change` | `grant.request` with `mode: one_shot`, `ops: ["book"]` and exact constraints, then sends the person the approval link with the option restated. On `details_missing`, tells the person to add their name and phone first |
 | `complete_booking` | the binding `mcp.call` / `browser.act`, only after `grant.event` says the one-shot grant is approved |
 | `read_context` | `context.read` (off unless the errand needs it) |
 | `send_message` | `channel.send` |

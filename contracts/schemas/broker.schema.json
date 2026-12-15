@@ -221,11 +221,22 @@
           "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
         },
         "state": {
-          "const": "pending"
+          "enum": [
+            "pending",
+            "approved"
+          ],
+          "description": "approved only for a site the person always allows (0.5): then approve_url is null and expires_at is set"
         },
         "approve_url": {
-          "type": "string",
-          "format": "uri"
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uri"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "summary": {
           "type": "string"
@@ -235,6 +246,10 @@
         },
         "request": {
           "$ref": "#/$defs/exact_request"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
         }
       },
       "required": [
@@ -242,6 +257,34 @@
         "state",
         "approve_url",
         "summary"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "approved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "approve_url": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "expires_at"
+            ]
+          },
+          "else": {
+            "properties": {
+              "approve_url": {
+                "type": "string"
+              }
+            }
+          }
+        }
       ]
     },
     "grant.status.args": {
@@ -570,7 +613,8 @@
         "store_needs_operator",
         "store_no_answer",
         "upstream_error",
-        "approval_timeout"
+        "approval_timeout",
+        "details_missing"
       ]
     },
     "credential_by_site": {
@@ -673,6 +717,16 @@
         "content_digest": {
           "type": "string",
           "description": "RFC 9530 Content-Digest of the body, e.g. sha-256=:...:"
+        },
+        "shares": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "name",
+              "phone"
+            ]
+          },
+          "description": "0.5: the person's details this request shares, by field name. The values are in the body, covered by content_digest, and never reach the core."
         }
       },
       "required": [

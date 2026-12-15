@@ -148,7 +148,8 @@
         "type": {
           "enum": [
             "message",
-            "pairing"
+            "pairing",
+            "clear"
           ]
         },
         "prev_hash": {
@@ -245,6 +246,82 @@
             "required": [
               "event"
             ]
+          }
+        }
+      ]
+    },
+    "admin_line": {
+      "description": "0.5: a line in the broker's admin.jsonl (setup changes, not errands). prev is the SHA-256 of the previous line (64 zeros for the first); sig is the broker key's Ed25519 signature over the canonical line without sig.",
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "type": {
+          "enum": [
+            "identity",
+            "passkey.register",
+            "details.changed"
+          ]
+        },
+        "body": {
+          "type": "object"
+        },
+        "prev": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sig": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "ts",
+        "type",
+        "body",
+        "prev",
+        "sig"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "details.changed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "type": "object",
+                "properties": {
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "name",
+                        "phone"
+                      ]
+                    }
+                  },
+                  "passkey_credential_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fields",
+                  "passkey_credential_id"
+                ],
+                "additionalProperties": false
+              }
+            }
           }
         }
       ]

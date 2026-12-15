@@ -1,6 +1,6 @@
 # Broker contract (credentials, grants, identity)
 
-**0.4-draft.** The broker holds the person's secrets and acts on them under **grants** the person approves with a **passkey**. The agent never holds a raw secret: it asks the broker to *do* something, and the broker does it and returns the result with no secret in it.
+**0.5-draft.** The broker holds the person's secrets and acts on them under **grants** the person approves with a **passkey**. The agent never holds a raw secret: it asks the broker to *do* something, and the broker does it and returns the result with no secret in it.
 
 ## Concepts
 
@@ -24,6 +24,8 @@
 - **Approval:** the person opens `approve_url` and approves with a passkey (WebAuthn, user verification required). The assertion is bound to the grant's id and a hash of its contents, so it can't be replayed onto another grant. **The hash covers everything the approval page shows:** the credential or session (and the login item, once known), the ops, every constraint, the mode, `ttl_seconds`, `purpose`, `operator_present`, the summary and the exact request.
 - **Exact request:** for a binding op made by a tool (an MCP server, or a relying party the broker calls itself), the broker fixes the one call the grant allows when it creates the grant: the server and tool, and for a relying party reached over HTTP the method, URL and body digest. It's part of what the passkey approves, and the broker sends that request and nothing else ([Relying parties](#relying-parties-that-verify-the-agent)). **The approval page shows all of it:** every constraint the call will carry (not only the familiar ones), and the call itself (server and tool, or method and URL).
 - **Relying party:** a site that knows the agent by its Groundmark identity and verifies its signature, with no login of the person's. The broker reaches it over HTTPS and signs each request as the agent, under a grant. The credential names the service; there's no secret behind it.
+- **Site the person always allows:** a relying party the person has listed in the broker's settings, so the agent can look at its public listings without a passkey each time ([Sites the person always allows](#sites-the-person-always-allows)).
+- **The person's details:** their name and phone, kept by the broker for sites that ask for them in a booking ([The person's details](#the-persons-details)).
 - **Proxy, not mint.** The broker calls services with the secret itself. It never mints a new credential for the agent.
 
 ## Operations
@@ -45,6 +47,8 @@ Ask for a grant. The broker creates it as `pending` and returns a link for the p
 | `call` | `{ "server", "tool" }`, optional: for a binding op, the one tool the grant is for. Needed only when the credential has more than one tool that could make the act; otherwise the broker picks the only one. `bad_request` if it names no such tool, or if it's needed and missing |
 
 result: `{ "grant_id", "state": "pending", "approve_url", "summary", "request"? }`. `summary` is the plain-language text the approval page shows; the core should send it with the link. `request` is the exact request, for a binding grant that has one.
+
+A grant for a site the person always allows comes back already approved: `{ "grant_id", "state": "approved", "approve_url": null, "summary", "expires_at" }`. The core goes ahead and sends the person no link.
 
 For a credential found by site, the result also carries `credential_ref` (the store's id for the item, once known) and `summary` names the site and, where the store can say before fetching, the item ("your login `sam@example.test` for opentable.com").
 
@@ -81,6 +85,7 @@ The browser worker's operations ([browser-worker.md](browser-worker.md)) are cal
 
 - **Origin.** For a session grant, the broker refuses any `browser.*` call whose URL or session is on another origin (`origin_mismatch`). For a credential grant, the origin is the credential's recorded origin.
 - **A `read`-only grant opens read-only sessions.** If the grant allows `read` but not `search` or `login`, the broker forces `read_only: true` on `browser.open`.
+- **So does a grant approved by settings** ([Sites the person always allows](#sites-the-person-always-allows)). No passkey stood in front of it, so its sessions can't submit forms or click anything.
 - **Sessions end with their grant.** On expiry or revocation the broker closes every browser session opened under that grant.
 
 ### `browser.fill_code`
@@ -158,9 +163,33 @@ A relying party that supports Groundmark knows the agent by its domain: it reads
 - **Under a one-shot grant it signs exactly the approved request.** The grant carries the exact request (method, URL, body digest); the approval page shows the method and URL, and the passkey signs them with the rest of the grant. The body is the arguments as canonical JSON (RFC 8785), so the same arguments always give the same digest.
 - **The result says it was signed.** `content` carries `groundmark: { presented: true, verified: true }` when the relying party accepted the signature.
 
+## Sites the person always allows
+
+Added in 0.5. Looking at a restaurant's free tables shouldn't need a passkey every week. The person can list sites the agent may always look at, and the broker approves those lookups itself.
+
+- **The list is the person's, in the broker's settings** (`broker.json`): `"always_allowed": { "<credential>": ["search"] }`. The broker reads it at start. Nothing the core or the model sends can change it.
+- **Only `search` can be listed.** Public listings only: never an account (`read`), a login, or anything binding. The broker refuses to start if any other op is listed, or a list is empty.
+- **Only a service with no secret behind it.** A listed credential must be a relying party that knows the agent by its Groundmark signature, with no login of the person's. The broker refuses to start if a listed credential holds a secret. Research search on the open web has its own standing grant and isn't listed here.
+- **What it changes:** a `grant.request` for a standing grant on a listed credential, whose ops are all listed, is approved at once. The result says `state: "approved"` with no `approve_url`, and the action log records the approval as `by: "settings"` instead of a passkey.
+- **What it doesn't change:** the grant lasts at most 7 days like any standing grant, and a new one is approved the same way. Every call under it is logged (`grant.used`), and the person can revoke it. Browser sessions under it are read-only.
+
+## The person's details
+
+Added in 0.5. Some sites ask for a name and phone number with a booking. The broker keeps them, so they go only into a request the person approved with their passkey, and the model never sees them.
+
+- **The broker keeps them:** `name` (required) and `phone` (optional), in its own state directory, readable by the broker's user only.
+- **Every change or look takes the passkey.** Setting, showing or removing them happens on the approval page. Each change is logged in `admin.jsonl` ([history.md](history.md#adminjsonl)) with the field names and the passkey's credential id, never the values.
+- **A tool asks for them in its configuration** (`"share_contact": true`). Only a binding relying-party tool with a body can: the broker refuses to start if a `GET` tool or a non-binding tool asks. So a site the person always allows never gets them.
+- **They're part of the exact request.** When the grant is created, the broker puts the saved values into the request body as `contact`, so the body digest, and the passkey that approves it, cover them. The exact request carries `shares`, the field names shared (`["name", "phone"]`).
+- **The core sees field names only.** `grant.request` and `grant.status` return `shares` as names. The summary says what's shared ("…, sharing your name and phone number.") but not the values. The values aren't written to the action log either: `grant.requested` records the names.
+- **The approval page shows the values while the request is pending,** so the person sees exactly what goes. Once the request is decided, the page and its details endpoint show field names only.
+- **Remove means removed.** Removing the details also removes the values from every grant that holds them. A grant that still had them to send can't be used after that (`constraint_mismatch`), and the core asks again.
+- **The site's reply is scrubbed.** If the reply or an error from the site contains a saved value as it was saved, the broker replaces it with `[your name]` or `[your phone]` before the core sees it. A site that echoes a value in another form (the phone number spaced differently, say) can still put it in front of the model. That's a known limit.
+- **None saved:** a `grant.request` for a tool that asks for them is refused with `details_missing`, and the core tells the person to add them first.
+
 ## Errors
 
-`grant_not_found`, `grant_not_approved`, `grant_denied`, `grant_expired`, `grant_revoked`, `grant_consumed`, `op_not_granted`, `constraint_mismatch`, `one_shot_required`, `origin_mismatch`, `credential_not_found`, `credential_ambiguous`, `store_no_answer`, `store_needs_operator`, `store_unavailable`, `code_timeout`, `upstream_error`, `approval_timeout`, plus the common errors.
+`grant_not_found`, `grant_not_approved`, `grant_denied`, `grant_expired`, `grant_revoked`, `grant_consumed`, `op_not_granted`, `constraint_mismatch`, `one_shot_required`, `origin_mismatch`, `credential_not_found`, `credential_ambiguous`, `store_no_answer`, `store_needs_operator`, `store_unavailable`, `code_timeout`, `upstream_error`, `approval_timeout`, `details_missing`, plus the common errors.
 
 - **`credential_not_found` covers two cases:** the item isn't there, and the person refused it on the store's own prompt. Some stores can't tell the two apart, so the contract doesn't either. The core tells the person ("I couldn't get a login for <site>") and **never retries on its own**.
 - **`store_no_answer`:** the store asked the person and nobody answered in time. Also never retried automatically.
@@ -168,6 +197,11 @@ A relying party that supports Groundmark knows the agent by its domain: it reads
 ## Log
 
 Every grant event, approval, use, refusal and revocation is appended to the action log ([history.md](history.md)), signed by the **broker's** key. `grant.used` entries for browser ops carry `mode`, `login_mode` (`broker_filled` or `operator_filled`) where a login happened, and `conforming`.
+
+- **Logged before it acts.** `grant.request` writes `grant.requested` before it answers, so while the log can't be written (a full disk, say) no new grant can be asked for.
+- **One exception, added in 0.5: a one-shot act that went through.** If the act succeeded and only the `grant.used` line after it fails to write, the broker still returns the result, because the act happened. Reporting a failure would tell the person a booking failed when it didn't, and they might book twice. "Couldn't confirm" would be wrong too: the outcome is known. The failure goes to the broker's own journal (the system log) with the grant id, op and status, so that one line is missing from the action log.
+- **Standing grants don't get the exception.** A call under a standing grant whose `grant.used` line can't be written fails with the log error, as before 0.5, so the core stops instead of carrying on while nothing is being logged.
+- Passkey registrations and changes to the person's details go to a second signed log, `admin.jsonl` ([history.md](history.md#adminjsonl)).
 
 ## Credentials by site
 

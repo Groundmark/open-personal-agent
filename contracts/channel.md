@@ -1,6 +1,6 @@
 # Channel contract (front end)
 
-**0.4-draft.** Where the person talks to the agent. Every front end (Signal first, iMessage next, a terminal for tests) speaks the same two messages, so swapping one changes nothing else.
+**0.5-draft.** Where the person talks to the agent. Every front end (Signal first, iMessage next, a terminal for tests) speaks the same two messages, so swapping one changes nothing else.
 
 ## Messages
 
@@ -53,6 +53,15 @@ When a site sends the person a code (SMS, email), the code comes back over the c
   - That placeholder is all that reaches `conversation.jsonl`.
 - **Anything else is forwarded as usual,** and the slot stays open until it's filled or expires. A message such as "the code is 123456" doesn't count as a code. The core asks again for the code on its own.
 - **Codes never touch disk on the adapter's side,** and never appear in its logs or `status`.
+
+## Clearing the chat
+
+Added in 0.5, for adapters that show the conversation on a screen they control (the web chat). Signal and other apps keep their own chat history, which the agent can't clear.
+
+- **The adapter asks the core first,** with `channel.clear` ([core.md](core.md#channelclear)). Only once the core answers does it clear the chat, on every device the person is signed in on. If the core can't be reached or answers with an error, the adapter leaves the chat as it was and tells the person it couldn't clear it.
+- **A pending approval stays.** Any approval card or link the person hasn't answered yet stays on screen after a clear, so a waiting booking can still be approved.
+- **Only a signed-in person can clear,** and the model has no tool for it.
+- **It clears the screen, not the record.** The history view and every log stay as they were.
 
 ## Rules
 
