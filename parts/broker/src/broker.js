@@ -28,8 +28,9 @@ export class Broker {
     onGrantEvent = () => {}, now = Date.now, alwaysAllowed = {} }) {
     // The person's own list of sites the agent may always look at (broker.json "always_allowed": { credential: ["search"] }).
     // Only `search` (public listings) can be listed: anything else still needs the passkey.
+    // Each listed credential must be a service with no secret behind it: checkAlwaysAllowed(), before the broker serves.
     for (const [cred, ops] of Object.entries(alwaysAllowed)) {
-      if (!Array.isArray(ops) || ops.some((o) => o !== 'search')) throw new Error(`always_allowed: only "search" can be allowed without asking (${cred})`);
+      if (!Array.isArray(ops) || !ops.length || ops.some((o) => o !== 'search')) throw new Error(`always_allowed: only "search" can be allowed without asking (${cred})`);
     }
     this.alwaysAllowed = alwaysAllowed;
     const b = loadOrCreateIdentity(stateDir, 'broker'), a = loadOrCreateIdentity(stateDir, 'agent');
@@ -49,6 +50,17 @@ export class Broker {
   }
 
   // ---- lifecycle ----
+
+  /**
+   * Refuses to start if a site in always_allowed isn't a service with no secret behind it (a relying party that knows
+   * the agent by its signature): a login of the person's is never used without the passkey.
+   */
+  async checkAlwaysAllowed() {
+    for (const cred of Object.keys(this.alwaysAllowed)) {
+      const c = await this.store.get(cred).catch(() => null);
+      if (c?.record?.kind !== 'service' || c.secret != null) throw new Error(`always_allowed: ${cred} must be a web service with no secret behind it`);
+    }
+  }
 
   /** The person's decision, from the approval page (after the passkey check) or a test. */
   decide(grantId, approve, evidence = {}) {
@@ -276,8 +288,9 @@ export class Broker {
           detail: { credential: g.credential, session: g.session, ops: g.ops, constraints: g.constraints, mode: g.mode, ttl_seconds: g.ttl_seconds, purpose: g.purpose, ...(request ? { request } : {}) } });
         // A standing search on a site the person listed in always_allowed is approved now, by their settings, with no
         // passkey; the log says so. (Our addition, proposed for contracts 0.5.)
-        if (typeof a.credential === 'string' && a.mode === 'standing' && a.ops.every((o) => this.alwaysAllowed[a.credential]?.includes(o))) {
-          this.grants.decide(g.grant_id, true);
+        if (typeof a.credential === 'string' && a.mode === 'standing' && a.ops.every((o) => this.alwaysAllowed[a.credential]?.includes(o))
+          && named?.record?.kind === 'service' && named.secret == null) {
+          this.grants.decide(g.grant_id, true, 'settings');
           this.log.append({ errand_id: g.errand_id, type: 'grant.approved', grant_id: g.grant_id, detail: { passkey_credential_id: null, by: 'settings', bound_hash: g.hash } });
           return { grant_id: g.grant_id, state: 'approved', approve_url: null, summary: g.summary, expires_at: g.expires_at };
         }
@@ -351,7 +364,8 @@ export class Broker {
         const h = this.#take(req, a.grant_id, BROWSE), g = h.g;
         try {
           await guard(req, a.grant_id, () => this.#inside(g, a.url));
-          const read_only = !!a.read_only || (!g.ops.includes('search') && !g.ops.includes('login'));   // read-only grant, read-only session
+          // A read-only grant, or one approved by settings (no passkey stood in front of it): a read-only session.
+          const read_only = !!a.read_only || g.approved_by === 'settings' || (!g.ops.includes('search') && !g.ops.includes('login'));
           this.#still(req, h, BROWSE);
           const r = await this.worker.open({ ...a, read_only, grant_id: g.grant_id });
           // Revoked or expired while the worker opened it: nothing would ever close this session, so close it now.

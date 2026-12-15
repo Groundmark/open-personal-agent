@@ -61,6 +61,7 @@ const store = new CombinedStore({ services, vault });
 const broker = new Broker({ stateDir: cfg.state_dir, store, approvals: approval, operator: cfg.operator, pendingSeconds: cfg.pending_seconds ?? 1800, alwaysAllowed: cfg.always_allowed ?? {}, onGrantEvent: tellCore });
 // Requests to them are signed as the agent (Groundmark): keyid is the agent's domain and the key's kid in its _agentid record.
 broker.mcp = webServices(services, { key: broker.agentKey.privateKey, keyid: cfg.agent_keyid });
+await broker.checkAlwaysAllowed();   // a listed site must be a web service with no secret behind it, or the broker doesn't start
 await approval.open(broker);
 const sockets = systemdSockets();
 await listen(broker, sockets.length ? sockets : cfg.sockets ?? []);
